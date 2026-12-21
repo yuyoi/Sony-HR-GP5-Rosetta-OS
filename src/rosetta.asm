@@ -864,7 +864,7 @@ dsc9:   RTS
 ; ================= pages =================
 s_gt:   .asciz  ">"
 s_dots: .asciz  "..."
-s_ver:  .asciz  "v0.4.8"
+s_ver:  .asciz  "v0.4.9"
 s_soon: .asciz  "SOON"
 s_lfo1: .asciz  "LFO 1"
 
@@ -946,7 +946,8 @@ pg_boot:
 
 pg_about:
         .dw     t_about, s_ver
-        .db     4, 0
+        .db     ABOUT_N, 0
+;@KEYS_ABOUT
         .dw     l_os
         .db     K_INFO, 0
         .dw     0, v_os
@@ -996,7 +997,7 @@ l_os:     .asciz "OS"
 l_by:     .asciz "BY"
 l_mascot: .asciz "MASCOT"
 l_base:   .asciz "BASE"
-v_os:     .asciz "ROSETTA 0.4.8"
+v_os:     .asciz "ROSETTA 0.4.9"
 v_by:     .asciz "JSW + CLAUDE"
 v_mascot: .asciz "HEX GIRL"
 v_base:   .asciz "SONY 1.03E"

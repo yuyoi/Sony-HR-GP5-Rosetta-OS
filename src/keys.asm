@@ -71,6 +71,7 @@
         .equ K_SXN, RV+0x9D              ;   bytes of ours so far
         .equ K_SXCMD, RV+0x9E            ;   a command for keys_tick (0 = none)
         .equ K_LSRC, RV+0x9F             ; keys_load: 0 = the ROM image, 1 = K_BUF (the link's)
+        .equ K_STEP, 0x79F0              ; DDS LOG (ABOUT): how far the last page open got, kept over power-off
         .equ K_SXB, 0x7100               ; SysEx staging, 12 bytes: command, arguments (0x47100-: unused by Sony)
         .equ K_SXOFF, 0x710C             ; word: next K_BUF offset (command 10)
         .equ K_SXHI, 0x710E              ; high nibble waiting (0xFF = none)
@@ -120,6 +121,7 @@ kap0:   MOV.W   @E_PAGE,R0
         JMP     @keys_unload
 kap1:   TST.B   @K_OWN
         BNE     kap2
+        MOV.B   #1,@K_STEP
         CLR.B   @K_LSRC
         CLR.B   @K_SXCMD
         JSR     @keys_load
@@ -138,12 +140,18 @@ kap3:   MOV.W   R6,R0
         ADD.W   #kh_tab,R4
         LDC.B   #0,EP
         MOV.W   @R4,R4
+        MOV.W   R6,R0                    ; DDS LOG 10 + the setting being sent
+        ADD.B   #10,R0
+        MOV.B   R0,@K_STEP
         JSR     @R4
         LDC.B   #4,DP
         MOV.W   @SP+,R6
 kap4:   ADD.W   #1,R6
         CMP.W   #KS_N,R6
         BNE     kap3
+        CMP.B   #40,@K_STEP
+        BCC     kap9
+        MOV.B   #40,@K_STEP
 kap9:   RTS
 
         .align 2
@@ -283,8 +291,12 @@ kxm3:   AND.W   R0,R4
 kh_voices:                               ; 8 SMOOTH <-> 15 RAW: the other program goes in (voices reset), then every
         TST.B   @K_OWN                   ; setting is sent to it again (redraw_loop)
         BEQ     kvo9
+        MOV.B   @K_PLAY,R0               ; PLAY stays as it was: the redraw sends it and the chord comes back
+        MOV.W   R0,@-SP
         CLR.B   @K_LSRC
         JSR     @keys_load
+        MOV.W   @SP+,R0
+        MOV.B   R0,@K_PLAY
         MOV.B   #1,@K_REDRAW
 kvo9:   RTS
 
@@ -1124,6 +1136,10 @@ ktick:  TST.B   @K_OWN
         JSR     @keys_midi
         JSR     @keys_sxcmd
         LDC.B   #4,DP
+        CMP.B   #40,@K_STEP              ; DDS LOG 50: the page runs (ticks after every setting went out)
+        BNE     ktk0
+        MOV.B   #50,@K_STEP
+ktk0:
         MOV.B   @L_TICK,R0
         MOV.B   R0,R1
         SUB.B   @K_LASTT,R0              ; R0 = ticks since the last pass
@@ -1176,6 +1192,7 @@ ktk9:   RTS
 
 ; ---- program in / out ----
 keys_load:
+        MOV.B   #2,@K_STEP
         MOV.B   #1,@K_OWN                ; gate Sony first
         MOV.B   #0,@K_PLAY               ; start silent, SYNTH with the sine
         MOV.B   #0,@K_MODE
@@ -1199,10 +1216,12 @@ kldp:   TST.B   @K_LSRC
         BEQ     kld0
         LDC.B   #4,EP
         MOV.W   #K_BUF,R5
-kld0:   LDC.B   #0,DP
+kld0:   MOV.B   #3,@K_STEP
+        LDC.B   #0,DP
         MOV.W   #KEYS_PROG_LEN-1,R6
         PJSR    @KST_PL
         LDC.B   #4,DP
+        MOV.B   #4,@K_STEP
         LDC.B   #4,EP                    ; + CLOAD: all 256 coefficients from K_BUF (the link's, or kcmz's), then
         MOV.W   #K_BUF+KEYS_PROG_LEN,R5  ;   both released
         LDC.B   #0,DP
@@ -1210,6 +1229,7 @@ kld0:   LDC.B   #0,DP
         PJSR    @KST_CL
 kld_done:
         LDC.B   #4,DP
+        MOV.B   #5,@K_STEP
         LDC.B   #0,EP                    ; the program's host table -> K_KAT, its voice count -> K_NV
         MOV.W   #kat_hq,R4
         MOV.B   #KNV_HQ,R0
@@ -1260,6 +1280,7 @@ kld3:   MOV.B   #0xFF,@R1
         MOV.B   R0,@K_MQR
         MOV.B   @L_TICK,R0
         MOV.B   R0,@K_LASTT
+        MOV.B   #6,@K_STEP
         RTS
 
 ; kcmz: R4 = a sparse coefficient image (ROM: n, n x (address, 4 bytes)) -> K_BUF + KEYS_PROG_LEN, 1024 bytes
@@ -1475,6 +1496,7 @@ t_keys:   .asciz "DDS-DSP SAMPLER"
 l_keys:   .asciz "DDS-DSP SAMPLER"
 s_keys:   .asciz "8V MIDI"
 l_kplay:  .asciz "PLAY"
+l_dlog:   .asciz "DDS LOG"
 l_knote:  .asciz "NOTE"
 l_kchord: .asciz "CHORD"
 l_kmode:  .asciz "MODE"

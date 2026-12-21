@@ -11,7 +11,7 @@ import anim_build, gp5emu
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-VERSION = "0.4.8"
+VERSION = "0.4.9"
 PRESET_LEN = 0xB0
 
 # Everything model-specific. GP5 = HR-GP5 Ver1.03E (EPROM GP5-E1), MP5 = HR-MP5 Ver1.11 (dump rom1_11j).
@@ -52,6 +52,15 @@ KEYS_ITEM = """        .dw     l_keys
         .db     K_SUB, 0
         .dw     pg_keys, 0
 """
+
+
+KEYS_ABOUT = """        .dw     l_dlog
+        .db     K_NUM, 99
+        .dw     K_STEP, 0
+"""
+                                                                     # DDS LOG: how far the last DDS-DSP page open got
+                                                                     # (1 open, 2-6 program load, 10+n setting n, 40 all
+                                                                     # sent, 50 running); kept over power-off
 
 
 def root_key(k, model):
@@ -130,6 +139,8 @@ def build(out, model="gp5"):
     has_keys = "keys" in pf
     ros = ros.replace(";@KEYS_ITEM\n", KEYS_ITEM if has_keys else "")
     src += "\n        .equ ROOT_N, %d\n" % (6 if has_keys else 5)
+    ros = ros.replace(";@KEYS_ABOUT\n", KEYS_ABOUT if has_keys else "")
+    src += "\n        .equ ABOUT_N, %d\n" % (5 if has_keys else 4)
     src += "\n" + ros
     src += "\n" + open(os.path.join(ROOT, "src", "lfo.asm"), encoding="utf-8").read()
     src += "\n" + open(os.path.join(ROOT, "src", "inputtest.asm"), encoding="utf-8").read()
@@ -584,9 +595,13 @@ def emu_raw_test(img, model, sy):
     jumps = set(v for a, v in d3.updates[n1:] if a in xm)
     assert len(jumps) >= 3, "GLITCH: XM values %s" % sorted(jumps)
     send(sum(([0x80, n, 0] for n in notes), []), 600000)
-    # back to 8 SMOOTH
+    # back to 8 SMOOTH, with PLAY on: PLAY stays on and the chord sounds again in the new program
+    send(keyslink.cc_set("PLAY", 1), 600000)
     m2 = len(e.dsplog)
     send(keyslink.cc_set("VOICES", 0), 2_000_000)
+    assert e.ram[0x7A80] == 1, "VOICES turned PLAY off"
+    busy = [e.ram[0x7A40 + v] for v in range(hq.nv)]
+    assert any(s_ in (1, 2) for s_ in busy), "PLAY chord not back after VOICES: %s" % busy
     d4, _ = dsplog.decode(e.dsplog[m2:])
     assert d4.loads == 1 and d4.prog[:len(hq.prog)] == hq.prog and all(d4.cmem.get(i, 0) == hq.cmem[i] for i in range(256)), \
         "8 SMOOTH not back"
