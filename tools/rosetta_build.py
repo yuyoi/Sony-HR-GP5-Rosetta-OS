@@ -14,10 +14,31 @@ ROOT = os.path.join(HERE, "..")
 VERSION = "0.4.10"
 PRESET_LEN = 0xB0
 
+# HR-MP5 Ver1.11 dumps differ in filler bytes (between routines, after RTS) and the factory programs: 1.11E has values
+# where the 1.11J dump has FF. These offsets (no Sony data, just positions) are ignored when checking a dump.
+MP5_111_FILL = [
+    0x0048B, 0x005E3, 0x00EE7, 0x01221, 0x01541, 0x01AFF, 0x021DD, 0x02575, 0x03227, 0x032C7, 0x03713, 0x03A6D,
+    0x03B29, 0x03CAF, 0x03D6F, 0x03DEF, 0x03ED5, 0x0410D, 0x04165, 0x041BD, 0x04A01, 0x054A5, 0x057EF, 0x0613F,
+    0x0616B, 0x062FF, 0x06B19, 0x06F45, 0x071B7, 0x07279, 0x0860D, 0x08871, 0x088C1, 0x08943, 0x08DCD, 0x08EBB,
+    0x08F49, 0x09171, 0x0922B, 0x09643, 0x097BB, 0x09871, 0x09A51, 0x09B7D, 0x09D9F, 0x0A277, 0x0A499, 0x0A79D,
+    0x0A839, 0x0A8B9, 0x0A9F3, 0x0AE85, 0x0B359, 0x0B46D, 0x0B631, 0x0B7D3, 0x0B7D4, 0x1340F, 0x135E1, 0x14955,
+    0x14A01, 0x14A65, 0x14A7B, 0x14A93, 0x14AA7, 0x14ABD, 0x14AD7, 0x14AF3, 0x14B11, 0x14B2D, 0x14B4D, 0x14B6B,
+    0x14B85, 0x14B9D, 0x14BB3, 0x14BCD, 0x14BE7, 0x14D4F, 0x14D71, 0x150B1, 0x17249, 0x173A5, 0x173FD, 0x174AF,
+    0x17571, 0x1757D, 0x17583, 0x17635, 0x1763B, 0x17641, 0x1764D, 0x176D5, 0x17705, 0x17745, 0x1774B, 0x17759,
+    0x177E1, 0x177F9, 0x1781B, 0x1785F, 0x17865, 0x178AD, 0x1791F, 0x179D3, 0x17ACD, 0x17C47, 0x17C8B, 0x17CFF,
+    0x17DC9, 0x17DDD, 0x17DFD, 0x17E11, 0x17E4D, 0x17E53, 0x17E59, 0x17E99, 0x17EAD, 0x17EB1, 0x17F35, 0x17F69,
+    0x17F93, 0x1808F, 0x180EB, 0x18133, 0x18163, 0x181A5, 0x18201, 0x182F1, 0x18323, 0x1835B, 0x183BF, 0x183F7,
+    0x18425, 0x1853F, 0x18563, 0x18657, 0x18699, 0x187AD, 0x1881D, 0x1899B, 0x189FF, 0x18B97, 0x18CD9, 0x18DEB,
+    0x18E87, 0x1901F, 0x19083, 0x190F9, 0x19111, 0x19213, 0x1930D, 0x1933D, 0x193A1, 0x193DF, 0x19567, 0x197AD,
+    0x1AB61, 0x1FFFF,
+]
+
 # Everything model-specific. GP5 = HR-GP5 Ver1.03E (EPROM GP5-E1), MP5 = HR-MP5 Ver1.11 (dump rom1_11j).
 PLATFORMS = {
     "gp5": dict(
-        rom_in=anim_build.ROM_IN, md5=anim_build.STOCK_MD5, presets=0xB318, init_from=8,   # "Transparnt" -> INIT
+        rom_in=anim_build.ROM_IN, md5=anim_build.STOCK_MD5, ver=(0xAC88, b"Ver1.03"), fill=[],
+        code_md5="57e5731eecdf414de22e10962eda5ad8",
+        presets=0xB318, init_from=8,   # "Transparnt" -> INIT
         free_end=0xF7D8, rosetta_base=0xB3D0, src="platform_gp5.asm", out="hrgp5_rosetta_os.bin",
         prog_patches=[(0x1890, "a5 ac 0c b3 18 24", "5c b3 18 00 00 00"),           # prog_addr:    MOV.W #INIT,R4
                       (0x18CB, "a5 a8 0c b3 18 20", "58 b3 18 00 00 00")],          # prog_addr_dp: MOV.W #INIT,R0
@@ -30,6 +51,8 @@ PLATFORMS = {
         anim=dict(hook=0x2558, hook_orig=bytes.fromhex("18 10 21 04 04 8d"), player=0x1F5A0, limit=0x1FFFF)),
     "mp5": dict(
         rom_in=os.path.join(ROOT, "dumps", "mp5_rom1_11j", "rom1_11j.bin"), md5="002beb9c2786500aa11818c98af6026b",
+        ver=(0xB26C, b"Ver1.11"), fill=MP5_111_FILL,
+        code_md5="a29c4ac9a2318373e2622385ff334236",
         presets=0xB7D6, init_from=0,                                                 # "Plate Hall" -> INIT
         free_end=0xFD00, rosetta_base=0xB890, src="platform_mp5.asm", out="hrmp5_rosetta_os.bin",
         prog_patches=[(0x18AE, "a5 ac 0c b7 d6 24", "5c b7 d6 00 00 00"),
@@ -118,10 +141,52 @@ def gen_tables(rom, pf):
     return "\n".join(out) + "\n"
 
 
-def build(out, model="gp5"):
+NAMES = {"gp5": "HR-GP5", "mp5": "HR-MP5"}
+
+
+def code_md5(rom, pf):
+    """md5 of the dump with the factory programs and the known filler bytes set to FF: the same for every dump of
+    one Sony version (1.11E and 1.11J, a dump with or without its region byte)"""
+    r = bytearray(rom)
+    r[pf["presets"]:pf["free_end"]] = b"\xff" * (pf["free_end"] - pf["presets"])
+    for a in pf["fill"]: r[a] = 0xFF
+    return hashlib.md5(r).hexdigest()
+
+
+def load_dump(model, path=None):
+    """read a stock dump and check it is a Sony version Rosetta knows; returns (rom, note)"""
     pf = PLATFORMS[model]
-    rom = bytearray(open(pf["rom_in"], "rb").read())
-    assert hashlib.md5(rom).hexdigest() == pf["md5"], "needs the stock %s dump" % model
+    path = path or pf["rom_in"]
+    if not os.path.exists(path):
+        sys.exit("no dump at %s: dump your %s EPROM (27C1001, 128 KB) and pass it with --rom <file>" % (path, NAMES[model]))
+    rom = bytearray(open(path, "rb").read())
+    if len(rom) == 4 * 0x20000 and rom[:0x20000] * 4 == rom: rom = rom[:0x20000]       # an x4 SST image
+    if len(rom) != 0x20000:
+        sys.exit("%s is %d bytes: a %s dump is 131072 bytes (27C1001)" % (path, len(rom), NAMES[model]))
+    other = "mp5" if model == "gp5" else "gp5"
+    a, want = pf["ver"]
+    if rom[a:a + len(want)] != want:
+        if rom[PLATFORMS[other]["ver"][0]:][:3] == b"Ver":
+            sys.exit("%s looks like an %s dump: run  python tools/rosetta_build.py %s --rom %s"
+                     % (path, NAMES[other], other, path))
+        import re
+        m = re.search(rb"Ver[0-9]\.[0-9]{2}", rom)
+        sys.exit("%s is %s %s. Rosetta is built from %s %s so far. Its image runs on any %s (same hardware), "
+                 "so a %s dump from another unit works too." % (path, NAMES[model], m.group().decode() if m else "an unknown version",
+                                                               NAMES[model], want.decode(), NAMES[model], want.decode()))
+    ref = pf.get("code_md5")
+    if hashlib.md5(rom).hexdigest() == pf["md5"]: note = "stock %s %s dump" % (NAMES[model], want.decode())
+    elif ref and code_md5(rom, pf) == ref: note = "%s %s dump (other region / factory programs: same code)" % (NAMES[model], want.decode())
+    else:
+        sys.exit("%s says %s but its code differs from the dump Rosetta was made on (a bad read? read it again and "
+                 "compare the two files)" % (path, want.decode()))
+    return rom, note
+
+
+def build(out, model="gp5", rom_path=None):
+    pf = PLATFORMS[model]
+    rom, note = load_dump(model, rom_path)
+    print("dump:", note, flush=True)
     presets = pf["presets"]
     free0, free_end = presets + PRESET_LEN, pf["free_end"]
 
@@ -233,7 +298,8 @@ def new_emu(img, model):
     if model != "gp5":
         pf = PLATFORMS[model]
         e.strict = [(pf["presets"] + PRESET_LEN, pf["free_end"])]   # Rosetta + boot player live in the freed presets
-        e.font = open(PLATFORMS["gp5"]["rom_in"], "rb").read()     # stand-in for the LCD's own character ROM
+        g = PLATFORMS["gp5"]["rom_in"]                                # stand-in for the LCD's own character ROM
+        e.font = open(g, "rb").read() if os.path.exists(g) else img
     return e
 
 
@@ -686,22 +752,48 @@ def emu_mp5freeze_test(img, model, sy):
 
 
 if __name__ == "__main__":
-    model = sys.argv[1] if len(sys.argv) > 1 else "gp5"
+    import time
+    args = sys.argv[1:]
+    test = "--test" in args
+    rom_path = None
+    if "--rom" in args:
+        rom_path = args[args.index("--rom") + 1]
+        args = [a for a in args if a != rom_path]
+    args = [a for a in args if not a.startswith("--")]
+    model = args[0].lower() if args else "gp5"
+    if model not in PLATFORMS: sys.exit("model is gp5 or mp5: python tools/rosetta_build.py mp5 --rom <your dump>")
+    t0 = time.time()
     out = os.path.join(ROOT, "build", PLATFORMS[model]["out"])
-    img, sy = build(out, model)
+    print("Rosetta %s for the %s: assembling, about a minute ..." % (VERSION, NAMES[model]), flush=True)
+    img, sy = build(out, model, rom_path)
+    print("burn files (%d s):" % (time.time() - t0), flush=True)
+    print("   ", out, "  (27C1001)")
+    print("   ", out[:-4] + "_SST39SF040_x4.bin", "  (SST39SF040)")
+    print("x4 md5", hashlib.md5(open(out[:-4] + "_SST39SF040_x4.bin", "rb").read()).hexdigest(), flush=True)
+    if not test:
+        print("quick boot check in the emulator ...", flush=True)
+        print("boots into ROSETTA, EXIT stays:", emu_boots_into_rosetta(bytes(img), model, sy))
+        print("done. (python tools/rosetta_build.py %s --test runs the full emulator suite, 10-20 minutes)" % model)
+        sys.exit(0)
+    steps = 6 + (6 if "keys" in PLATFORMS[model] else 0)
+    n = [0]
+    def step(what):
+        n[0] += 1
+        print("[%d/%d, %d s] %s" % (n[0], steps, time.time() - t0, what), flush=True)
+    step("emulator tour + screenshots (the slow one)")
     shots, ram = emu_tour(bytes(img), os.path.join(ROOT, "out", "shots" if model == "gp5" else "shots_" + model), model)
     for name, lines in shots:
         print("--", name)
-    print("power-on with HEX GIRL off, top text row after 0.27 s:", repr(emu_boot_skip(bytes(img), ram, model)))
-    print("boots into ROSETTA, EXIT stays:", emu_boots_into_rosetta(bytes(img), model, sy))
-    print("rocker / encoder:", emu_jog_test(bytes(img), model, sy))
-    lv, ups = emu_input_test(bytes(img), model)
+    step("power-on"); print("power-on with HEX GIRL off, top text row after 0.27 s:", repr(emu_boot_skip(bytes(img), ram, model)))
+    step("boot"); print("boots into ROSETTA, EXIT stays:", emu_boots_into_rosetta(bytes(img), model, sy))
+    step("rocker / encoder"); print("rocker / encoder:", emu_jog_test(bytes(img), model, sy))
+    step("INPUT page"); lv, ups = emu_input_test(bytes(img), model)
     print("INPUT page: ADC L/R segments", lv, " c(05) sent:", " ".join("%02X" % u for u in ups))
     if "keys" in PLATFORMS[model]:
-        print("DDS-DSP SAMPLER:", emu_keys_test(bytes(img), model, sy))
-        print("MIDI IN:", emu_midi_test(bytes(img), model, sy))
-        print("MIDI link:", emu_link_test(bytes(img), model, sy))
-        print("15 RAW:", emu_raw_test(bytes(img), model, sy))
-        print("HR-MP5 freeze (tick DSP reads gated):", emu_mp5freeze_test(bytes(img), model, sy))
-        print("boot after power-off on the page:", emu_bootown_test(bytes(img), model, sy))
-    print("x4 md5", hashlib.md5(open(out[:-4] + "_SST39SF040_x4.bin", "rb").read()).hexdigest())
+        step("DDS-DSP SAMPLER"); print("DDS-DSP SAMPLER:", emu_keys_test(bytes(img), model, sy))
+        step("MIDI IN"); print("MIDI IN:", emu_midi_test(bytes(img), model, sy))
+        step("MIDI link"); print("MIDI link:", emu_link_test(bytes(img), model, sy))
+        step("15 RAW"); print("15 RAW:", emu_raw_test(bytes(img), model, sy))
+        step("HR-MP5 freeze"); print("HR-MP5 freeze (tick DSP reads gated):", emu_mp5freeze_test(bytes(img), model, sy))
+        step("boot after power-off"); print("boot after power-off on the page:", emu_bootown_test(bytes(img), model, sy))
+    step("all passed")

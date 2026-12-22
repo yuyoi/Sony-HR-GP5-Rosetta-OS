@@ -83,6 +83,20 @@ Played live on a real unit over MIDI and recorded straight off its outputs (Rose
      chip's two extra address pins don't matter in this socket: `minipro -p SST39SF040 -w build/hrgp5_rosetta_SST39SF040_x4.bin`.
 5. Power off, swap the chip (notch the same way round), power on.
 
+## Build Rosetta OS from your dump
+
+```
+python tools/rosetta_build.py gp5 --rom <your HR-GP5 dump>
+python tools/rosetta_build.py mp5 --rom <your HR-MP5 dump>
+```
+
+- About a minute: it assembles, writes the 27C1001 image and the SST39SF040 x4 image to `build/`, and boots the
+  result once in the emulator. Add `--test` for the full emulator suite (10-20 minutes, with progress).
+- **Sony versions it builds from:** HR-GP5 **Ver1.03**, HR-MP5 **Ver1.11** (E and J dumps both work: the tool checks
+  the code, not the factory programs). It tells you when a dump is another version (HR-GP5 1.10, HR-MP5 1.02 are known
+  to exist) or the other model. The image it makes replaces the whole OS, so it runs on any unit of that model,
+  whatever version the unit had.
+
 ## Make your own boot animation
 
 - Draw 228 x 40 frames, 1-bit (dark = pixel on). Start from `frames/TEMPLATE_blank_228x40.png`.
