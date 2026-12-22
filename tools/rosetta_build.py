@@ -4,10 +4,12 @@
 # Steps: strip factory presets (programs 0-99 -> one INIT program), TEST mode off, ROSETTA code into the freed
 # page-0 space, SYSTEM:Select B = ROSET, Hex girl boot, then boot it in the emulator and screenshot.
 # Model-specific addresses: PLATFORMS below + src/platform_<model>.asm.
-import sys, os, hashlib, struct
+import sys, os, hashlib, struct, re
 sys.path.insert(0, os.path.dirname(__file__))
 from h85asm import Asm
 import anim_build, gp5emu
+try: from ports import VARIANTS                                          # other Sony versions (tools/romport.py)
+except ImportError: VARIANTS = {}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -95,9 +97,13 @@ def root_key(k, model):
     return k
 
 
+SITES = {}                                                               # fixed patch sites moved in another Sony version
+
+
 def patch(rom, addr, old, new):
     old = bytes.fromhex(old) if isinstance(old, str) else old
     new = bytes.fromhex(new) if isinstance(new, str) else new
+    if addr in SITES: addr, old = SITES[addr][0], bytes.fromhex(SITES[addr][1])
     assert len(old) == len(new), hex(addr)
     assert rom[addr:addr + len(old)] == old, "patch %05X: expected %s, found %s" % (addr, old.hex(" "), rom[addr:addr + len(old)].hex(" "))
     rom[addr:addr + len(new)] = new
@@ -165,28 +171,45 @@ def load_dump(model, path=None):
         sys.exit("%s is %d bytes: a %s dump is 131072 bytes (27C1001)" % (path, len(rom), NAMES[model]))
     other = "mp5" if model == "gp5" else "gp5"
     a, want = pf["ver"]
+    for key, var in VARIANTS.items():
+        if var["model"] != model: continue
+        va, vw = var["ver"]
+        if rom[va:va + len(vw)] == vw:
+            if code_md5(rom, var) != var["code_md5"]:
+                sys.exit("%s says %s but its code differs from the %s dump Rosetta was ported from (a bad read? read it "
+                         "again and compare the two files)" % (path, vw.decode(), vw.decode()))
+            return rom, "%s %s dump (ported: tools/ports.py)" % (NAMES[model], vw.decode()), var
     if rom[a:a + len(want)] != want:
-        if rom[PLATFORMS[other]["ver"][0]:][:3] == b"Ver":
+        if rom[PLATFORMS[other]["ver"][0]:][:3] == b"Ver" or any(
+                rom[v["ver"][0]:][:len(v["ver"][1])] == v["ver"][1] for v in VARIANTS.values() if v["model"] == other):
             sys.exit("%s looks like an %s dump: run  python tools/rosetta_build.py %s --rom %s"
                      % (path, NAMES[other], other, path))
         import re
         m = re.search(rb"Ver[0-9]\.[0-9]{2}", rom)
-        sys.exit("%s is %s %s. Rosetta is built from %s %s so far. Its image runs on any %s (same hardware), "
-                 "so a %s dump from another unit works too." % (path, NAMES[model], m.group().decode() if m else "an unknown version",
-                                                               NAMES[model], want.decode(), NAMES[model], want.decode()))
+        known = [want.decode()] + [v["ver"][1].decode() for v in VARIANTS.values() if v["model"] == model]
+        sys.exit("%s is %s %s, a Sony version Rosetta has no address table for yet (it knows %s). Send the dump to "
+                 "the Rosetta Discord and it gets ported; meanwhile the image from any known version runs on every %s "
+                 "(same hardware)." % (path, NAMES[model], m.group().decode() if m else "an unknown version",
+                                       ", ".join(known), NAMES[model]))
     ref = pf.get("code_md5")
     if hashlib.md5(rom).hexdigest() == pf["md5"]: note = "stock %s %s dump" % (NAMES[model], want.decode())
     elif ref and code_md5(rom, pf) == ref: note = "%s %s dump (other region / factory programs: same code)" % (NAMES[model], want.decode())
     else:
         sys.exit("%s says %s but its code differs from the dump Rosetta was made on (a bad read? read it again and "
                  "compare the two files)" % (path, want.decode()))
-    return rom, note
+    return rom, note, None
 
 
 def build(out, model="gp5", rom_path=None):
-    pf = PLATFORMS[model]
-    rom, note = load_dump(model, rom_path)
+    rom, note, var = load_dump(model, rom_path)
     print("dump:", note, flush=True)
+    SITES.clear()
+    pf = dict(PLATFORMS[model])
+    equ = {}
+    if var:                                                          # another Sony version: its addresses everywhere
+        pf.update({k: v for k, v in var.items() if k not in ("equ", "sites")})
+        SITES.update(var["sites"]); equ = var["equ"]
+        PLATFORMS[model] = pf                                        # (the emulator tests read PLATFORMS too)
     presets = pf["presets"]
     free0, free_end = presets + PRESET_LEN, pf["free_end"]
 
@@ -198,10 +221,15 @@ def build(out, model="gp5", rom_path=None):
     for addr, old, new in pf["prog_patches"]: patch(rom, addr, old, new)
 
     # 2. TEST mode (A + SYSTEM at power on) off: skip the second key-combo check
-    patch(rom, 0x0256, "54 01 18 12", "13 00 05 e4")                 # PJMP @main_init
+    mi = pf.get("main_init", 0x05E4)
+    patch(rom, 0x0256, "54 01 18 12", bytes([0x13, 0x00, mi >> 8, mi & 0xFF]))   # PJMP @main_init
 
     # 3. ROSETTA code in the freed page-0 space
     src = open(os.path.join(ROOT, "src", pf["src"]), encoding="utf-8").read()
+    for name, val in equ.items():                                    # ported addresses
+        src, n = re.subn(r"(\.equ +%s, *)0x[0-9A-Fa-f]+" % name, lambda m: m.group(1) + "0x%05X" % val, src)
+        assert n == 1, name
+    pf["font"] = int(re.search(r"\.equ +FONT, *0x([0-9A-Fa-f]+)", src).group(1), 16)
     ros = open(os.path.join(ROOT, "src", "rosetta.asm"), encoding="utf-8").read()
     ros = ros.replace('v_base:   .asciz "SONY 1.03E"', 'v_base:   .asciz "%s"' % pf["base_text"])
     has_keys = "keys" in pf
@@ -295,11 +323,16 @@ def build(out, model="gp5", rom_path=None):
 
 def new_emu(img, model):
     e = gp5emu.Emu(img)
+    pf = PLATFORMS[model]
     if model != "gp5":
-        pf = PLATFORMS[model]
         e.strict = [(pf["presets"] + PRESET_LEN, pf["free_end"])]   # Rosetta + boot player live in the freed presets
-        g = PLATFORMS["gp5"]["rom_in"]                                # stand-in for the LCD's own character ROM
-        e.font = open(g, "rb").read() if os.path.exists(g) else img
+    else:
+        e.strict = [(pf["presets"] + PRESET_LEN, pf["free_end"]), (pf["anim"]["player"] - 10, 0x20000)]
+    e.font_at = pf.get("font", 0xA7C2)                               # stand-in for the LCD's own character ROM:
+    if model != "gp5" or e.font_at != 0xA7C2: e.font = img           #   Sony's small font in the image itself
+    else:
+        g = PLATFORMS["gp5"]["rom_in"]
+        if os.path.exists(g): e.font = open(g, "rb").read()
     return e
 
 
@@ -764,6 +797,8 @@ if __name__ == "__main__":
     if model not in PLATFORMS: sys.exit("model is gp5 or mp5: python tools/rosetta_build.py mp5 --rom <your dump>")
     t0 = time.time()
     out = os.path.join(ROOT, "build", PLATFORMS[model]["out"])
+    var = load_dump(model, rom_path)[2]
+    if var: out = out[:-4] + "_sony%s.bin" % var["ver"][1].decode()[3:].replace(".", "")
     print("Rosetta %s for the %s: assembling, about a minute ..." % (VERSION, NAMES[model]), flush=True)
     img, sy = build(out, model, rom_path)
     print("burn files (%d s):" % (time.time() - t0), flush=True)

@@ -92,10 +92,11 @@ python tools/rosetta_build.py mp5 --rom <your HR-MP5 dump>
 
 - About a minute: it assembles, writes the 27C1001 image and the SST39SF040 x4 image to `build/`, and boots the
   result once in the emulator. Add `--test` for the full emulator suite (10-20 minutes, with progress).
-- **Sony versions it builds from:** HR-GP5 **Ver1.03**, HR-MP5 **Ver1.11** (E and J dumps both work: the tool checks
-  the code, not the factory programs). It tells you when a dump is another version (HR-GP5 1.10, HR-MP5 1.02 are known
-  to exist) or the other model. The image it makes replaces the whole OS, so it runs on any unit of that model,
-  whatever version the unit had.
+- **Sony versions it builds from:** HR-GP5 **Ver1.03** and **Ver1.10**, HR-MP5 **Ver1.02** and **Ver1.11** (E and J
+  dumps both work: the tool checks the code, not the factory programs). Rosetta was written on GP5 1.03 / MP5 1.11; the
+  other versions are ported by `tools/romport.py`, which lines a dump up with the reference one and writes every Sony
+  address Rosetta uses to `tools/ports.py` (addresses only). A version that isn't listed: post the dump in the Rosetta
+  Discord and it gets a port. The tool also tells you when a dump is the other model.
 
 ## Make your own boot animation
 
