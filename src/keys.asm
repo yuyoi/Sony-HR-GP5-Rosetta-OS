@@ -72,6 +72,7 @@
         .equ K_SXCMD, RV+0x9E            ;   a command for keys_tick (0 = none)
         .equ K_LSRC, RV+0x9F             ; keys_load: 0 = the ROM image, 1 = K_BUF (the link's)
         .equ K_STEP, 0x79F0              ; DDS LOG (ABOUT): how far the last page open got, kept over power-off
+        .equ K_DT, 0x79F1                ; DDS TICK (ABOUT): 5 ms ticks after DDS LOG 7 while it reads 7 / 8 (max 99)
         .equ K_SXB, 0x7100               ; SysEx staging, 12 bytes: command, arguments (0x47100-: unused by Sony)
         .equ K_SXOFF, 0x710C             ; word: next K_BUF offset (command 10)
         .equ K_SXHI, 0x710E              ; high nibble waiting (0xFF = none)
@@ -973,6 +974,20 @@ keys_reset:
         CLR.B   @K_OWN
         RTS
 
+; keys_isr: from the 5 ms tick (lfo_tick, DP = 4). While DDS LOG says 7 or 8 (program in, before the end of the load),
+; count the ticks: 0 after a freeze = the tick never ran again (an interrupt stuck), 99 = the ticks went on.
+keys_isr:
+        CMP.B   #7,@K_STEP
+        BCS     kis9
+        CMP.B   #9,@K_STEP
+        BCC     kis9
+        CMP.B   #99,@K_DT
+        BCC     kis9
+        MOV.B   @K_DT,R0
+        ADD.B   #1,R0
+        MOV.B   R0,@K_DT
+kis9:   RTS
+
 ; power-on (ros_entry): page / link requests from before don't count
 keys_boot:
         LDC.B   #4,DP
@@ -1246,9 +1261,12 @@ kldt1:  MOV.B   @R4+,R0
         SUB.W   #1,R3
         BNE     kldt1
         MOV.B   #1,@K_GLT
+        CLR.B   @K_DT                    ; DDS TICK: ticks from here on (keys_isr)
+        MOV.B   #7,@K_STEP               ; DDS LOG 7: table in, interrupts about to come back
         MOV.W   @SP+,R6
         MOV.W   @SP+,R0
         LDC.W   R0,SR
+        MOV.B   #8,@K_STEP               ; DDS LOG 8: interrupts back on
         CLR.W   R1                       ; every setting goes out once (ROM image); none for the link's image
 kld1:   MOV.B   #0xFF,R2                 ;   (its coefficients need not be ours: the link sets them)
         TST.B   @K_LSRC
@@ -1361,6 +1379,26 @@ gate_cl:                                 ; 0x14678: coefficient-memory load
         PJMP    @SONY_CL_CONT
 gcl1:   LDC.B   R0,DP
         PJMP    @SONY_LD_SKIP
+gate_tn:                                 ; 0x13F7C: the tick's pitch read (EFFECT 1 type 0x17, setting 2): it waits on
+        STC.B   DP,R0                    ;   the TMS57002's host port with no time limit -> froze a real HR-MP5
+        LDC.B   #4,DP                    ;   on this page (DDS LOG 5, 2026-12-22)
+        TST.B   @K_OWN
+        BNE     gtn1
+        LDC.B   R0,DP
+        MOV.B   #4,@0xFD10
+        PJMP    @SONY_TN_CONT
+gtn1:   LDC.B   R0,DP
+        PJMP    @SONY_TN_SKIP
+gate_tn2:                                ; 0x14182: the tick's other host-port read (EFFECT 1 byte 0xFF)
+        STC.B   DP,R0
+        LDC.B   #4,DP
+        TST.B   @K_OWN
+        BNE     gtn2
+        LDC.B   R0,DP
+        MOV.B   #4,@0xFD10
+        PJMP    @SONY_TN2_CONT
+gtn2:   LDC.B   R0,DP
+        PJMP    @SONY_TN2_SKIP
 gate_mr:                                 ; 0x13E43: meter read (waits for TMS57002 host data our program never gives)
         STC.B   DP,R0
         LDC.B   #4,DP
@@ -1497,6 +1535,7 @@ l_keys:   .asciz "DDS-DSP SAMPLER"
 s_keys:   .asciz "8V MIDI"
 l_kplay:  .asciz "PLAY"
 l_dlog:   .asciz "DDS LOG"
+l_dtick:  .asciz "DDS TICK"
 l_knote:  .asciz "NOTE"
 l_kchord: .asciz "CHORD"
 l_kmode:  .asciz "MODE"

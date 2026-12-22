@@ -33,6 +33,8 @@ lfo_tick:
         MOV.B   @L_TICK,R0               ; tick counter (live meter refresh rate)
         ADD.B   #1,R0
         MOV.B   R0,@L_TICK
+        JSR     @keys_isr                ; DDS TICK (HR-MP5 freeze hunt)
+        LDC.B   #4,DP
         CMP.W   #MAGIC,@V_MAGIC
         BNE     lt_ret
         CMP.B   #SETVER,@V_VER

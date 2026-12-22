@@ -28,6 +28,10 @@
         .equ SONY_LD_SKIP, 0x146D0       ;   their RTS
         .equ SONY_MR_CONT, 0x13E48       ; 0x13E43 meter read (waits for TMS57002 host data)
         .equ SONY_MR_SKIP, 0x13E37       ;   Sony's own skip: CLR R4, CLR R5, RTS
+        .equ SONY_TN_CONT, 0x13F81       ; 0x13F7C tick pitch read (EFFECT 1 type 0x17 + DSP copy 0x41383 = 2)
+        .equ SONY_TN_SKIP, 0x13F9D       ;   its RTS
+        .equ SONY_TN2_CONT, 0x14187      ; 0x14182 tick host read (EFFECT 1 byte 0xFF)
+        .equ SONY_TN2_SKIP, 0x14198      ;   its RTS
         .equ KST_CW, 0x1FFB8             ; page-1 stubs past the gates (tools/rosetta_build.py writes them)
         .equ KST_PL, 0x1FFC2
         .equ KST_CL, 0x1FFCC

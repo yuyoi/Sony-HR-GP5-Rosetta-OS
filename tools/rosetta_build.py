@@ -11,7 +11,7 @@ import anim_build, gp5emu
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-VERSION = "0.4.9"
+VERSION = "0.4.10"
 PRESET_LEN = 0xB0
 
 # Everything model-specific. GP5 = HR-GP5 Ver1.03E (EPROM GP5-E1), MP5 = HR-MP5 Ver1.11 (dump rom1_11j).
@@ -45,7 +45,7 @@ PLATFORMS = {
                          (0x1FFC2, "15 fd 10 06 04 18 46 90 11 19"),                # KST_PL: program load (PLOAD stays on)
                          (0x1FFCC, "15 fd 10 06 04 18 46 7d 18 46 d1 11 19")],      # KST_CL: + coefficients, release
                   gates=[(0x14755, "gate_cw"), (0x146DC, "gate_cw2"), (0x1468B, "gate_pl"), (0x14678, "gate_cl"),
-                         (0x13E43, "gate_mr")],
+                         (0x13E43, "gate_mr"), (0x13F7C, "gate_tn"), (0x14182, "gate_tn2")],
                   midi=(0x1F16, "15 ff dd 81", "midi_rx"))),                         # MIDI IN interrupt: MOV.B @FFDD,R1 -> JSR
 }
 KEYS_ITEM = """        .dw     l_keys
@@ -57,6 +57,9 @@ KEYS_ITEM = """        .dw     l_keys
 KEYS_ABOUT = """        .dw     l_dlog
         .db     K_NUM, 99
         .dw     K_STEP, 0
+        .dw     l_dtick
+        .db     K_NUM, 99
+        .dw     K_DT, 0
 """
                                                                      # DDS LOG: how far the last DDS-DSP page open got
                                                                      # (1 open, 2-6 program load, 10+n setting n, 40 all
@@ -140,7 +143,7 @@ def build(out, model="gp5"):
     ros = ros.replace(";@KEYS_ITEM\n", KEYS_ITEM if has_keys else "")
     src += "\n        .equ ROOT_N, %d\n" % (6 if has_keys else 5)
     ros = ros.replace(";@KEYS_ABOUT\n", KEYS_ABOUT if has_keys else "")
-    src += "\n        .equ ABOUT_N, %d\n" % (5 if has_keys else 4)
+    src += "\n        .equ ABOUT_N, %d\n" % (6 if has_keys else 4)
     src += "\n" + ros
     src += "\n" + open(os.path.join(ROOT, "src", "lfo.asm"), encoding="utf-8").read()
     src += "\n" + open(os.path.join(ROOT, "src", "inputtest.asm"), encoding="utf-8").read()
@@ -149,7 +152,7 @@ def build(out, model="gp5"):
         src += "\n" + open(os.path.join(ROOT, "src", "keys.asm"), encoding="utf-8").read()
         src += "\n" + keysdsp.gen_asm([keysdsp.build(platform=model), keysdsp.build(platform=model, raw=True)], model)
     else:
-        src += "\nkeys_apply:\nkeys_boot:\n        RTS\nkeys_tick:\n        CLR.W   R0\n        RTS\n"
+        src += "\nkeys_apply:\nkeys_boot:\nkeys_isr:\n        RTS\nkeys_tick:\n        CLR.W   R0\n        RTS\n"
     src += "\n" + gen_tables(rom, pf)
     big_col = (38 - big_width(rom, "ROSETTA")) // 2 if model == "gp5" else 0
     a = Asm({"ROSETTA_BASE": pf["rosetta_base"], "BIG_COL": big_col})
@@ -654,6 +657,34 @@ def emu_link_test(img, model, sy):
     return dict(upload_msgs=len(keyslink.sx_upload(im.prog, cm)), poke="ok", rom_back="ok")
 
 
+def emu_mp5freeze_test(img, model, sy):
+    """The real HR-MP5 freeze (DDS LOG 5): with EFFECT 1 = type 0x17 (pitch tracking, DSP copy 0x4137B), 0x41383 = 2 and
+    a signal above the effect's level (0x462F0 / 0x462F1 vs 0x412D4),
+    Sony's tick reads the TMS57002's host port (0x141FA) with no time limit; with our program there it never answers.
+    On the page both tick reads must be skipped (gate_tn / gate_tn2), and the page must still come up (DDS LOG 50)."""
+    e = new_emu(img, model); e.run(1_500_000)
+    hits = {"read": 0, "gtn1": 0, "gtn2": 0}
+    def tr(em, pc):
+        if pc == 0x141FA and em.ram[0x70A0]: hits["read"] += 1
+        if pc == sy["gtn1"]: hits["gtn1"] += 1
+        if pc == sy["gtn2"]: hits["gtn2"] += 1
+    e.trace = tr
+    def fx(t, v):                                                    # his program: Sony's working copy + DSP copy
+        for base in (0x1280, 0x1330): e.ram[base + 0x4B], e.ram[base + 0x53], e.ram[base + 0x54] = t, v, 0
+        e.ram[0x62F0] = e.ram[0x62F1] = 0xF0                         # a guitar playing: the read only runs above a level
+    old = e.ram[0x12CB], e.ram[0x12D3]
+    fx(0x17, 2); e.run(400_000)
+    for k in ("SYSTEM", "B", "A"): e.press(k)
+    fx(0x17, 2); e.run(600_000)
+    assert e.ram[0x70A0] == 1 and (e.ram[0x7010] << 8 | e.ram[0x7011]) == sy["pg_keys"], "page did not open"
+    assert hits["read"] == 0 and hits["gtn1"] > 0, "tick pitch read not gated: %s" % hits
+    fx(0xFF, 2); e.run(300_000)
+    assert hits["read"] == 0 and hits["gtn2"] > 0, "tick host read (0xFF) not gated: %s" % hits
+    assert e.ram[0x79F0] == 50, "DDS LOG %d, want 50" % e.ram[0x79F0]
+    fx(*old)
+    return dict(hits, dds_log=e.ram[0x79F0], dds_tick=e.ram[0x79F1])
+
+
 if __name__ == "__main__":
     model = sys.argv[1] if len(sys.argv) > 1 else "gp5"
     out = os.path.join(ROOT, "build", PLATFORMS[model]["out"])
@@ -671,5 +702,6 @@ if __name__ == "__main__":
         print("MIDI IN:", emu_midi_test(bytes(img), model, sy))
         print("MIDI link:", emu_link_test(bytes(img), model, sy))
         print("15 RAW:", emu_raw_test(bytes(img), model, sy))
+        print("HR-MP5 freeze (tick DSP reads gated):", emu_mp5freeze_test(bytes(img), model, sy))
         print("boot after power-off on the page:", emu_bootown_test(bytes(img), model, sy))
     print("x4 md5", hashlib.md5(open(out[:-4] + "_SST39SF040_x4.bin", "rb").read()).hexdigest())
