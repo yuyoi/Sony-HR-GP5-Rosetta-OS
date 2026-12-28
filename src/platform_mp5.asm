@@ -26,6 +26,9 @@
         .equ SONY_PL_CONT, 0x14690       ; 0x1468B program load (PLOAD), EP:R5 data, FP = count - 1
         .equ SONY_CL_CONT, 0x1467D       ; 0x14678 coefficient-memory load (PLOAD + CLOAD)
         .equ SONY_LD_SKIP, 0x146D0       ;   their RTS
+        .equ SONY_FP_CONT, 0x1463A       ; 0x14635 program fill (blank words after a short block)
+        .equ SONY_FC_CONT, 0x14627       ; 0x14622 coefficient fill
+        .equ SONY_FL_SKIP, 0x14677       ;   their RTS
         .equ SONY_MR_CONT, 0x13E48       ; 0x13E43 meter read (waits for TMS57002 host data)
         .equ SONY_MR_SKIP, 0x13E37       ;   Sony's own skip: CLR R4, CLR R5, RTS
         .equ SONY_TN_CONT, 0x13F81       ; 0x13F7C tick pitch read (EFFECT 1 type 0x17 + DSP copy 0x41383 = 2)
@@ -35,3 +38,8 @@
         .equ KST_CW, 0x1FFB8             ; page-1 stubs past the gates (tools/rosetta_build.py writes them)
         .equ KST_PL, 0x1FFC2
         .equ KST_CL, 0x1FFCC
+        .equ KF_1, 0x39                  ; effect-type bytes (Sony's lists at 0x14D6A): keys_unload flips them in Sony's DSP copy
+        .equ KF_2, 0x4B
+        .equ KF_3, 0x75
+        .equ KF_4, 0x87
+        .equ THRU_SI1, 1                 ; Sony's MP5 programs: so0 = 0.5 si0 + si1

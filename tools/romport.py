@@ -199,7 +199,6 @@ def make_variant(model, pf, equs, ref, new, cache_dir):
         v["test_area"] = (P.addr(pf["test_area"][0]), P.addr(pf["test_area"][1] - 1) + 1)
     sites = {}
     for a, n in FIXED_SITES:
-        if model == "gp5" and a == 0x0213: continue
         b, ob = P.site(a, n)
         sites[a] = (b, ob)
     v["sites"] = sites
@@ -217,7 +216,7 @@ def make_variant(model, pf, equs, ref, new, cache_dir):
     # platform .equ values
     eq = {}
     for name, a in equs.items():
-        if name in ("NBLK", "LFO_DEF_BLOCK", "HAS_MSRC", "INPUT_ROWS", "HAS_KEYS"): continue
+        if name in ("NBLK", "LFO_DEF_BLOCK", "HAS_MSRC", "INPUT_ROWS", "HAS_KEYS", "THRU_SI1", "KF_1", "KF_2", "KF_3", "KF_4"): continue
         if name in ("CWRITE_P1", "KST_CW", "KST_PL", "KST_CL"):
             eq[name] = a if all(x == 0xFF for x in new[a:a + 5]) else P.free(a, 5); continue
         eq[name] = P.addr(a)

@@ -1,4 +1,4 @@
-"""MIDI link to the DDS-DSP SAMPLER (Rosetta 0.4.3+, HR-MP5 build): open / leave the page, set its settings, upload and
+"""MIDI link to the DDS-DSP SAMPLER (HR-MP5 build 0.4.3+, HR-GP5 build 0.4.12+): open / leave the page, set its settings, upload and
 load a TMS57002 program + coefficient image, poke single coefficients, go back to the ROM image.
 
 Messages (any MIDI channel):

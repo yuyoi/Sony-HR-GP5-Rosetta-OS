@@ -482,7 +482,7 @@ def init_values(nv=NV, platform="mp5"):
     for vv in range(nv):
         v.update({"DL%d" % vv: 0x10000, "PH%d" % vv: 0, "XM%d" % vv: XM_SYNTH, "KD%d" % vv: q31(0.999),
                   "KT%d" % vv: 0, "LVL%d" % vv: 0, "PA0%d" % vv: 0, "PA1%d" % vv: 0})
-    th0, th1 = (0.5, 1.0) if platform == "mp5" else (0.32, 0.0)
+    th0, th1 = (0.5, 1.0) if platform == "mp5" else (0.625, 0.0)     # Sony's own so0 mix
     for L in "LR":
         v.update({"VIN" + L: q31(1.0), "VXF" + L: q31(0.5), "FM1" + L: 0x80000000, "FMQ" + L: q31(-1.0),
                   "FMF" + L: q31(-0.5), "FF1" + L: q31(0.5), "FF2" + L: q31(0.5),

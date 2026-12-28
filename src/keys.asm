@@ -378,18 +378,31 @@ kh_pw:  MOV.W   #K_PW,R0                 ; PWT = 0.5 - lin  (0.5 .. -0.5, 50 = s
         MOV.B   @KA_PWT,R1
         JMP     @kcw
 
-kh_thru:                                 ; MP5 mix: TH1 = lin (si1), TH0 = lin / 2 (si0)
+kh_thru:                                 ; Sony's own mix: MP5 TH1 = lin (si1), TH0 = lin / 2 (si0); GP5 TH0 = 0.625 lin
         MOV.W   #K_THRU,R0
         MOV.W   #kt_lin,R2
         JSR     @lk_set
+        MOV.B   #THRU_SI1,R0
+        BEQ     kth_g
         MOV.W   #KA_TH1,R2
         MOV.W   #2,R3
         JSR     @ksend_n
         SHAR.W  R4
         ROTXR.W R5
-        MOV.W   #KA_TH0,R2
+kth_s:  MOV.W   #KA_TH0,R2
         MOV.W   #2,R3
         JMP     @ksend_n
+kth_g:  SHAR.W  R4                       ; x / 2 + x / 8 (TH1 stays 0)
+        ROTXR.W R5
+        MOV.W   R4,R2
+        MOV.W   R5,R3
+        SHAR.W  R4
+        ROTXR.W R5
+        SHAR.W  R4
+        ROTXR.W R5
+        ADD.W   R3,R5
+        ADDX.W  R2,R4
+        BRA     kth_s
 
 kh_filt:                                 ; f = cut_tab (30 Hz .. 7 kHz), q = res_tab (1.0 .. 0.08)
         MOV.W   #K_CUT,R0
@@ -1332,14 +1345,14 @@ kcz9:   RTS
 keys_unload:                             ; Sony's DSP-side program copy: flip the structure bytes (effect types),
         CLR.B   @K_OWN                   ; so Sony's program-change sequence reloads its TMS57002 program
         MOV.B   #0,@K_PLAY
-        NOT.B   @DSPCOPY+0x39
-        NOT.B   @DSPCOPY+0x4B
-        NOT.B   @DSPCOPY+0x75
-        NOT.B   @DSPCOPY+0x87
+        NOT.B   @DSPCOPY+KF_1
+        NOT.B   @DSPCOPY+KF_2
+        NOT.B   @DSPCOPY+KF_3
+        NOT.B   @DSPCOPY+KF_4
         RTS
 
 ; ---- gates: Sony's TMS57002 routine entries (MOV.B #4,@FD10) jump here; R0 is free in all of them ----
-gate_cw:                                 ; 0x14755: R1 / R4:R5 coefficient write
+gate_cw:                                 ; R1 / R4:R5 coefficient write
         STC.B   DP,R0
         LDC.B   #4,DP
         TST.B   @K_OWN
@@ -1349,7 +1362,7 @@ gate_cw:                                 ; 0x14755: R1 / R4:R5 coefficient write
         PJMP    @SONY_CW_CONT
 gcw1:   LDC.B   R0,DP
         PJMP    @SONY_CW_SKIP
-gate_cw2:                                ; 0x146DC: FE05 / FE06 / FE08 coefficient write
+gate_cw2:                                ; FE05 / FE06 / FE08 coefficient write
         STC.B   DP,R0
         LDC.B   #4,DP
         TST.B   @K_OWN
@@ -1359,7 +1372,7 @@ gate_cw2:                                ; 0x146DC: FE05 / FE06 / FE08 coefficie
         PJMP    @SONY_CW2_CONT
 gcx1:   LDC.B   R0,DP
         PJMP    @SONY_CW2_SKIP
-gate_pl:                                 ; 0x1468B: program load
+gate_pl:                                 ; program load
         STC.B   DP,R0
         LDC.B   #4,DP
         TST.B   @K_OWN
@@ -1369,7 +1382,7 @@ gate_pl:                                 ; 0x1468B: program load
         PJMP    @SONY_PL_CONT
 gpl1:   LDC.B   R0,DP
         PJMP    @SONY_LD_SKIP
-gate_cl:                                 ; 0x14678: coefficient-memory load
+gate_cl:                                 ; coefficient-memory load
         STC.B   DP,R0
         LDC.B   #4,DP
         TST.B   @K_OWN
@@ -1379,7 +1392,27 @@ gate_cl:                                 ; 0x14678: coefficient-memory load
         PJMP    @SONY_CL_CONT
 gcl1:   LDC.B   R0,DP
         PJMP    @SONY_LD_SKIP
-gate_tn:                                 ; 0x13F7C: the tick's pitch read (EFFECT 1 type 0x17, setting 2): it waits on
+gate_fp:                                 ; program fill after a short block: ours must not get Sony's blank words
+        STC.B   DP,R0
+        LDC.B   #4,DP
+        TST.B   @K_OWN
+        BNE     gfp1
+        LDC.B   R0,DP
+        MOV.B   #4,@0xFD10
+        PJMP    @SONY_FP_CONT
+gfp1:   LDC.B   R0,DP
+        PJMP    @SONY_FL_SKIP
+gate_fc:                                 ; coefficient fill
+        STC.B   DP,R0
+        LDC.B   #4,DP
+        TST.B   @K_OWN
+        BNE     gfc1
+        LDC.B   R0,DP
+        MOV.B   #4,@0xFD10
+        PJMP    @SONY_FC_CONT
+gfc1:   LDC.B   R0,DP
+        PJMP    @SONY_FL_SKIP
+gate_tn:                                 ; the tick's pitch read (EFFECT 1 type 0x17, setting 2): it waits on
         STC.B   DP,R0                    ;   the TMS57002's host port with no time limit -> froze a real HR-MP5
         LDC.B   #4,DP                    ;   on this page (DDS LOG 5, 2026-12-22)
         TST.B   @K_OWN
@@ -1389,7 +1422,7 @@ gate_tn:                                 ; 0x13F7C: the tick's pitch read (EFFEC
         PJMP    @SONY_TN_CONT
 gtn1:   LDC.B   R0,DP
         PJMP    @SONY_TN_SKIP
-gate_tn2:                                ; 0x14182: the tick's other host-port read (EFFECT 1 byte 0xFF)
+gate_tn2:                                ; the tick's other host-port read (EFFECT 1 byte 0xFF)
         STC.B   DP,R0
         LDC.B   #4,DP
         TST.B   @K_OWN
@@ -1399,7 +1432,7 @@ gate_tn2:                                ; 0x14182: the tick's other host-port r
         PJMP    @SONY_TN2_CONT
 gtn2:   LDC.B   R0,DP
         PJMP    @SONY_TN2_SKIP
-gate_mr:                                 ; 0x13E43: meter read (waits for TMS57002 host data our program never gives)
+gate_mr:                                 ; meter read (waits for TMS57002 host data our program never gives)
         STC.B   DP,R0
         LDC.B   #4,DP
         TST.B   @K_OWN

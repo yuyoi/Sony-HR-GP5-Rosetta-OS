@@ -189,7 +189,7 @@ the MAME semantics incl. delay RAM and coefficient updates), checked on Sony's c
 generator + rendered WAV tests; (3) H8 side: program upload, gate Sony's TMS writes, a Rosetta KEYS page that plays test
 notes from the panel, first hardware burn; (4) MIDI note-on hook; (5) oscillators, filter, envelopes, LFO, ARP.
 
-## DDS-DSP SAMPLER (Rosetta 0.4.8, HR-MP5 build, 8 SMOOTH / 15 RAW voices + MIDI IN + MIDI remote)
+## DDS-DSP SAMPLER (HR-MP5 build; HR-GP5 build since 0.4.12, 8 SMOOTH / 15 RAW voices + MIDI IN + MIDI remote)
 > **Works on hardware (0.4.4, burned 2026-10-18).** End-to-end over the audio loop, everything through the H8: rest
 > -100 dB, PLAY = F5 698.4 Hz, MIDI notes 60 / 69 / 81 / 93 within 0.4 cents, a C-E-G chord on channel 4, 8 notes at
 > once, VOLUME 0 silent, saw harmonics -6 dB / octave and CUTOFF 30 taking h8 down 40 dB, SPREAD 0 = L / R equal,
@@ -245,6 +245,19 @@ commit cd5b496) was rebuilt for 8 voices:
   K_OWN = 1 -> skip (the meter read skips to Sony's own `CLR R4 ; CLR R5 ; RTS` at 0x13E37). Leaving the page flips the 4
   structure bytes (0x39 / 0x4B / 0x75 / 0x87, Sony's tables at 0x14D6A) in Sony's DSP-side copy 0x41330, so Sony's
   program-change sequence reloads its own TMS program.
+- **HR-GP5 build** (0.4.12, emulator-tested; Ver1.03 and Ver1.10 have these routines at the same page-1 addresses):
+
+  | routine | HR-MP5 1.11 | HR-GP5 |
+  |---|---|---|
+  | coefficient write (R1, R4:R5) / (FE05 / 06 / 08) | 0x14755 / 0x146DC | 0x156B3 / 0x1563A |
+  | program / coefficient load, release | 0x1468B / 0x14678, 0x146D1 | 0x155E9 / 0x155D6, 0x1562F |
+  | program / coefficient fill (blank words after a short block; gated since 0.4.12) | 0x14635 / 0x14622 | 0x15593 / 0x15580 |
+  | meter read, tick pitch read, tick host read | 0x13E43, 0x13F7C, 0x14182 | 0x14DA1, 0x14EDA, 0x150E0 |
+  | effect-type lists | 0x14D6A (39 4B, 75 87) | 0x15B76 (3D 45 4D 95, 39 5D 79, 3A) |
+
+  Output mix, from Sony's boot programs in the simulator: MP5 so0 = 0.5 si0 + 1.0 si1, so1 = si1; GP5 so0 = 0.63 si0
+  only, and si1_r goes filtered (0.74) to both sides of so1. So THRU on the GP5 = 0.625 si0, TH1 = 0. Our so1 = si1 is
+  the MP5's; what the GP5's IC502 program does with it is not checked on hardware.
 - **Emulator test** (`rosetta_build.py mp5`): program + coefficient images arrive byte-exact; PLAY -> the H8's writes,
   replayed into the simulator, play 689.1 Hz; CHORD 8 STACK -> all 8 pitches in the output; Sony's meter reads and
   coefficient writes (provoked by changing program bytes) are gated, no stray writes; leaving the page reloads Sony's

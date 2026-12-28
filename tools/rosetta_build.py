@@ -13,7 +13,7 @@ except ImportError: VARIANTS = {}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-VERSION = "0.4.11"
+VERSION = "0.4.12"
 PRESET_LEN = 0xB0
 
 # HR-MP5 Ver1.11 dumps differ in filler bytes (between routines, after RTS) and the factory programs: 1.11E has values
@@ -50,7 +50,15 @@ PLATFORMS = {
         blocks=[(0x3C, 0x00), (0x44, 0x03), (0x4C, 0x0A), (0x5C, 0x0D), (0x78, 0x23), (0x94, 0x2B)],
         base_text="SONY 1.03E",
         play_entry=0x705F,
-        anim=dict(hook=0x2558, hook_orig=bytes.fromhex("18 10 21 04 04 8d"), player=0x1F5A0, limit=0x1FFFF)),
+        anim=dict(hook=0x2558, hook_orig=bytes.fromhex("18 10 21 04 04 8d"), player=0x1F5A0, limit=0x1FFD7),
+        keys=dict(stubs=[(0x1FFD7, "15 fd 10 06 04 18 56 b8 11 19"),                # KST_CW: FD10 = 4, JSR @0x56B8, PRTS
+                         (0x1FFE1, "15 fd 10 06 04 18 55 ee 11 19"),                # KST_PL: program load (PLOAD stays on)
+                         (0x1FFEB, "15 fd 10 06 04 18 55 db 18 56 2f 11 19")],      # KST_CL: + coefficients, release
+                  gates=[(0x156B3, "gate_cw"), (0x1563A, "gate_cw2"), (0x155E9, "gate_pl"), (0x155D6, "gate_cl"),
+                         (0x15593, "gate_fp"), (0x15580, "gate_fc"),
+                         (0x14DA1, "gate_mr"), (0x14EDA, "gate_tn"), (0x150E0, "gate_tn2")],
+                  midi=(0x1EF8, "15 ff dd 81", "midi_rx")),
+        tick=dict(read=0x15158, fx=0x5D, typ=0x0A, sub=0x65), poke=(0x3E, 0x46, 0x4E, 0x5E, 0x7A, 0x96)),
     "mp5": dict(
         rom_in=os.path.join(ROOT, "dumps", "mp5_rom1_11j", "rom1_11j.bin"), md5="002beb9c2786500aa11818c98af6026b",
         ver=(0xB26C, b"Ver1.11"), fill=MP5_111_FILL,
@@ -70,8 +78,10 @@ PLATFORMS = {
                          (0x1FFC2, "15 fd 10 06 04 18 46 90 11 19"),                # KST_PL: program load (PLOAD stays on)
                          (0x1FFCC, "15 fd 10 06 04 18 46 7d 18 46 d1 11 19")],      # KST_CL: + coefficients, release
                   gates=[(0x14755, "gate_cw"), (0x146DC, "gate_cw2"), (0x1468B, "gate_pl"), (0x14678, "gate_cl"),
+                         (0x14635, "gate_fp"), (0x14622, "gate_fc"),
                          (0x13E43, "gate_mr"), (0x13F7C, "gate_tn"), (0x14182, "gate_tn2")],
-                  midi=(0x1F16, "15 ff dd 81", "midi_rx"))),                         # MIDI IN interrupt: MOV.B @FFDD,R1 -> JSR
+                  midi=(0x1F16, "15 ff dd 81", "midi_rx")),                          # MIDI IN interrupt: MOV.B @FFDD,R1 -> JSR
+        tick=dict(read=0x141FA, fx=0x4B, typ=0x17, sub=0x53), poke=(0x3A, 0x3C, 0x4C, 0x4E, 0x76, 0x8A)),
 }
 KEYS_ITEM = """        .dw     l_keys
         .db     K_SUB, 0
@@ -92,7 +102,7 @@ KEYS_ABOUT = """        .dw     l_dlog
 
 
 def root_key(k, model):
-    """root-menu row keys: the MP5 root has DDS-DSP SAMPLER as row A, the rest one row down"""
+    """root-menu row keys: with the synth the root has DDS-DSP SAMPLER as row A, the rest one row down"""
     if model in PLATFORMS and "keys" in PLATFORMS[model] and k in "ABCDE": return chr(ord(k) + 1)
     return k
 
@@ -170,6 +180,7 @@ def gen_tables(rom, pf):
     return "\n".join(out) + "\n"
 
 
+REF_PRESETS = {m: p["presets"] for m, p in PLATFORMS.items()}                # in the reference dumps (rom_in)
 NAMES = {"gp5": "HR-GP5", "mp5": "HR-MP5"}
 
 
@@ -341,7 +352,7 @@ def build(out, model="gp5", rom_path=None, bootlog=False):
 
     # 5. Hex girl boot (GP5: page-1 free space; MP5: right after the Rosetta code in page 0)
     an = dict(pf["anim"])
-    if bootlog: an["limit"] = BOOTLOG_G1 - 1
+    if bootlog: an["limit"] = min(an["limit"], BOOTLOG_G1 - 1)
     if an["player"] is None: an["player"] = (hi + 16) & ~15
     an["hook_tail"] = b"\x19\x00"                                   # RTS after the player: no stock logo
     px, durs = anim_build.load_frames(os.path.join(ROOT, "frames", "rosetta_boot.gif"))
@@ -468,7 +479,7 @@ def emu_keys_test(img, model, sy):
     e.press("EDIT"); e.dial(1, 150000); e.press("EXIT")              # PLAY -> ON
     for i in range(40):                                              # attack -> decay switch in keys_tick, and
         if i in (5, 15, 25):                                         # Sony parameter changes (as the LFO does): gated
-            for o in (0x3A, 0x3C, 0x4C, 0x4E, 0x76, 0x8A): e.ram[0x1280 + o] ^= 0x03
+            for o in PLATFORMS[model]["poke"]: e.ram[0x1280 + o] ^= 0x03
         e.run(20000)
     tms2, _ = dsplog.decode(e.dsplog)
     assert tms2.loads == tms.loads, "a program load while KEYS owns the DSP"
@@ -800,18 +811,19 @@ def emu_mp5freeze_test(img, model, sy):
     On the page both tick reads must be skipped (gate_tn / gate_tn2), and the page must still come up (DDS LOG 50)."""
     e = new_emu(img, model); e.run(1_500_000)
     hits = {"read": 0, "gtn1": 0, "gtn2": 0}
+    tk = PLATFORMS[model]["tick"]
     def tr(em, pc):
-        if pc == 0x141FA and em.ram[0x70A0]: hits["read"] += 1
+        if pc == tk["read"] and em.ram[0x70A0]: hits["read"] += 1
         if pc == sy["gtn1"]: hits["gtn1"] += 1
         if pc == sy["gtn2"]: hits["gtn2"] += 1
     e.trace = tr
     def fx(t, v):                                                    # his program: Sony's working copy + DSP copy
-        for base in (0x1280, 0x1330): e.ram[base + 0x4B], e.ram[base + 0x53], e.ram[base + 0x54] = t, v, 0
+        for base in (0x1280, 0x1330): e.ram[base + tk["fx"]], e.ram[base + tk["sub"]], e.ram[base + tk["sub"] + 1] = t, v, 0
         e.ram[0x62F0] = e.ram[0x62F1] = 0xF0                         # a guitar playing: the read only runs above a level
-    old = e.ram[0x12CB], e.ram[0x12D3]
-    fx(0x17, 2); e.run(400_000)
+    old = e.ram[0x1280 + tk["fx"]], e.ram[0x1280 + tk["sub"]]
+    fx(tk["typ"], 2); e.run(400_000)
     for k in ("SYSTEM", "B", "A"): e.press(k)
-    fx(0x17, 2); e.run(600_000)
+    fx(tk["typ"], 2); e.run(600_000)
     assert e.ram[0x70A0] == 1 and (e.ram[0x7010] << 8 | e.ram[0x7011]) == sy["pg_keys"], "page did not open"
     assert hits["read"] == 0 and hits["gtn1"] > 0, "tick pitch read not gated: %s" % hits
     fx(0xFF, 2); e.run(300_000)
@@ -819,6 +831,49 @@ def emu_mp5freeze_test(img, model, sy):
     assert e.ram[0x79F0] == 50, "DDS LOG %d, want 50" % e.ram[0x79F0]
     fx(*old)
     return dict(hits, dds_log=e.ram[0x79F0], dds_tick=e.ram[0x79F1])
+
+
+def emu_own_test(img, model, sy):
+    """On the page: THRU follows Sony's own mix (MP5 0.5 si0 + si1, GP5 0.625 si0), and Sony switching to other factory
+    programs (new effect types -> its program / coefficient / fill loads) puts nothing into our DSP program."""
+    import dsplog, keysdsp, keyslink
+    pf = PLATFORMS[model]
+    stock = open(pf["rom_in"], "rb").read(); pre = REF_PRESETS[model]
+    im = keysdsp.build(platform=model)
+    e = new_emu(img, model); e.run(1_500_000)
+    def send(bs, steps=400000): e.midi_in += list(bs); e.run(len(bs) * 600 + steps)
+    e.dsplog = []
+    send(keyslink.cc_page(True), 1_500_000)
+    n0 = len(dsplog.decode(e.dsplog)[0].updates)
+    send(keyslink.cc_set("THRU", 0)); send(keyslink.cc_set("THRU", 99))
+    ups = dsplog.decode(e.dsplog)[0].updates[n0:]
+    got = {}
+    for nm in ("TH0L", "TH0R", "TH1L", "TH1R"):
+        got[nm] = [v / 2147483648.0 for a, v in ups if a in im.addrs(nm)]
+    want = dict(TH0=0.5, TH1=1.0) if model == "mp5" else dict(TH0=0.625, TH1=None)
+    for nm, vs in got.items():
+        w = want[nm[:3]]
+        if w is None: assert not vs, "%s written: %s" % (nm, vs)
+        else: assert vs and vs[0] == 0 and abs(vs[-1] - w) < 1e-3, (nm, vs, w)
+    hits = {}
+    gates = {sy[l]: l for l in ("gpl1", "gcl1", "gfp1", "gfc1")}
+    def tr(em, pc):
+        if pc in gates: hits[gates[pc]] = hits.get(gates[pc], 0) + 1
+    e.trace = tr
+    l0 = dsplog.decode(e.dsplog)[0]; n1 = len(l0.updates)
+    progs = [3, 20, 41, 62, 77, 90]
+    if model == "mp5":                                               # only EFFECT 1 types 10 / 21 / 28 are short there
+        progs = [3, 41, 77] + [n for n in range(100) if stock[pre + n * PRESET_LEN + 0x4B] in (10, 21, 28)][:3]
+    for n in progs:
+        e.ram[0x1280:0x1280 + PRESET_LEN] = stock[pre + n * PRESET_LEN:pre + (n + 1) * PRESET_LEN]
+        e.run(500_000)
+    l1 = dsplog.decode(e.dsplog)[0]
+    assert l1.loads == l0.loads and l1.prog[:len(im.prog)] == im.prog and l1.cmem == l0.cmem, "Sony loaded into our DSP program"
+    assert len(l1.updates) == n1, "stray coefficient writes: %s" % l1.updates[n1:n1 + 4]
+    assert all(hits.get(l, 0) for l in gates.values() if not (model == "mp5" and l == "gfp1")), \
+        "a load gate was never tried: %s %s" % (hits, progs)             # (the MP5 has no program block that needs a fill)
+    assert (e.ram[0x7010] << 8 | e.ram[0x7011]) == sy["pg_keys"], "page lost"
+    return dict(hits, thru={k: "%.3f" % v[-1] if v else "-" for k, v in got.items()})
 
 
 def emu_foreign_prog_test(img, model, sy):
@@ -876,7 +931,7 @@ if __name__ == "__main__":
         print("boots into ROSETTA, EXIT stays:", emu_boots_into_rosetta(bytes(img), model, sy))
         print("done. (python tools/rosetta_build.py %s --test runs the full emulator suite, 10-20 minutes)" % model)
         sys.exit(0)
-    steps = 7 + (6 if "keys" in PLATFORMS[model] else 0)
+    steps = 7 + (7 if "keys" in PLATFORMS[model] else 0)
     n = [0]
     def step(what):
         n[0] += 1
@@ -897,5 +952,6 @@ if __name__ == "__main__":
         step("MIDI link"); print("MIDI link:", emu_link_test(bytes(img), model, sy))
         step("15 RAW"); print("15 RAW:", emu_raw_test(bytes(img), model, sy))
         step("HR-MP5 freeze"); print("HR-MP5 freeze (tick DSP reads gated):", emu_mp5freeze_test(bytes(img), model, sy))
+        step("Sony gated"); print("THRU + Sony program changes on the page:", emu_own_test(bytes(img), model, sy))
         step("boot after power-off"); print("boot after power-off on the page:", emu_bootown_test(bytes(img), model, sy))
     step("all passed")
