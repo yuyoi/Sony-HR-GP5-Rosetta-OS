@@ -71,6 +71,7 @@
 ros_entry:
         LDC.B   #4,DP
         BSET.B  #0,@0x62E0               ; "not in PLAY", like the SYSTEM screens
+        CLR.B   @BG_ON                   ; the boot is through (src/bootguard.asm)
         CMP.W   #MAGIC,@V_MAGIC
         BEQ     re0
         JSR     @ros_defaults
@@ -864,7 +865,7 @@ dsc9:   RTS
 ; ================= pages =================
 s_gt:   .asciz  ">"
 s_dots: .asciz  "..."
-s_ver:  .asciz  "v0.4.10"
+s_ver:  .asciz  "v0.4.11"
 s_soon: .asciz  "SOON"
 s_lfo1: .asciz  "LFO 1"
 
@@ -997,7 +998,7 @@ l_os:     .asciz "OS"
 l_by:     .asciz "BY"
 l_mascot: .asciz "MASCOT"
 l_base:   .asciz "BASE"
-v_os:     .asciz "ROSETTA 0.4.10"
+v_os:     .asciz "ROSETTA 0.4.11"
 v_by:     .asciz "JSW + CLAUDE"
 v_mascot: .asciz "HEX GIRL"
 v_base:   .asciz "SONY 1.03E"

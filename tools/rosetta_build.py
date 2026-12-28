@@ -13,7 +13,7 @@ except ImportError: VARIANTS = {}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-VERSION = "0.4.10"
+VERSION = "0.4.11"
 PRESET_LEN = 0xB0
 
 # HR-MP5 Ver1.11 dumps differ in filler bytes (between routines, after RTS) and the factory programs: 1.11E has values
@@ -109,6 +109,29 @@ def patch(rom, addr, old, new):
     rom[addr:addr + len(new)] = new
 
 
+# BOOT LOG (--bootlog, HR-GP5 only): the calls on the power-on path, in order. Same addresses in Ver1.03 and Ver1.10.
+BOOTLOG = [0x020D, 0x0210, 0x022C, 0x0237, 0x024D,                                 # 1-5 reset
+           0x05EF, 0x0601, 0x0618, 0x0621, 0x0624, 0x0627, 0x062A, 0x0630,         # 6-13 main init (12 = LCD set-up)
+           0x14374, 0x143C8, 0x14401, 0x14441,                                     # 14-17 DSP reset + first handshake
+           0x14377, 0x1445D, 0x1437D, 0x144D5, 0x144D8, 0x144DB, 0x144E4,          # 18-24 DSP #2 (FD10 = 7)
+           0x144ED, 0x144F3, 0x144F6, 0x144F9, 0x14502, 0x14380,                   # 25-29 DSP #2, 30 = TMS57002 load
+           0x14389, 0x1438F, 0x14392, 0x1444A, 0x1444D, 0x14454,                   # 31-36 program / coefficients, un-mute
+           0x063B, 0x063E, 0x0641, 0x0650, 0x0656, 0x0659, 0x065C]                 # 37-43 interrupts on, 38 = Hex girl
+BOOTLOG_TICK = [0x050B, 0x1439D, 0x143A0, 0x143A3, 0x143A9, 0x143B2, 0x143B5, 0x143B8, 0x051D, 0x0520]   # TICK 1-10
+BOOTLOG_G1 = 0x1FFF8
+
+
+def bootlog_src(rom):
+    rows = ["bl_tab:"]
+    for sites, base in ((BOOTLOG_TICK, 0x81), (BOOTLOG, 1)):
+        for i, a in enumerate(sites):
+            assert rom[a] == 0x18, "bootlog: no JSR at %05X" % a
+            rows.append("        .dw     0x%04X, 0x%04X, %d" % ((a + 3) & 0xFFFF, rom[a + 1] << 8 | rom[a + 2], base + i))
+    assert len({(a & 0xFFFF) for a in BOOTLOG + BOOTLOG_TICK}) == len(BOOTLOG + BOOTLOG_TICK)
+    return "\n        .equ BL_LCDOK, %d\n" % (BOOTLOG.index(0x062A) + 2) + \
+        open(os.path.join(ROOT, "src", "bootlog.asm"), encoding="utf-8").read() + "\n".join(rows) + "\n"
+
+
 def big_width(rom, text):
     w = 0
     for ch in text.encode():
@@ -200,7 +223,7 @@ def load_dump(model, path=None):
     return rom, note, None
 
 
-def build(out, model="gp5", rom_path=None):
+def build(out, model="gp5", rom_path=None, bootlog=False):
     rom, note, var = load_dump(model, rom_path)
     print("dump:", note, flush=True)
     SITES.clear()
@@ -220,9 +243,8 @@ def build(out, model="gp5", rom_path=None):
     rom[free0:free_end] = b"\xff" * (free_end - free0)
     for addr, old, new in pf["prog_patches"]: patch(rom, addr, old, new)
 
-    # 2. TEST mode (A + SYSTEM at power on) off: skip the second key-combo check
+    # 2. TEST mode (A + SYSTEM at power on) off: the second key-combo check becomes PJMP @bg_boot (step 3a0)
     mi = pf.get("main_init", 0x05E4)
-    patch(rom, 0x0256, "54 01 18 12", bytes([0x13, 0x00, mi >> 8, mi & 0xFF]))   # PJMP @main_init
 
     # 3. ROSETTA code in the freed page-0 space
     src = open(os.path.join(ROOT, "src", pf["src"]), encoding="utf-8").read()
@@ -247,6 +269,9 @@ def build(out, model="gp5", rom_path=None):
     else:
         src += "\nkeys_apply:\nkeys_boot:\nkeys_isr:\n        RTS\nkeys_tick:\n        CLR.W   R0\n        RTS\n"
     src += "\n" + gen_tables(rom, pf)
+    if bootlog: src += bootlog_src(rom)
+    src += "\n        .equ FW_ID, 0x%s\n        .equ MAIN_INIT, 0x%04X\n" % (pf["code_md5"][:4], mi)
+    src += open(os.path.join(ROOT, "src", "bootguard.asm"), encoding="utf-8").read()
     big_col = (38 - big_width(rom, "ROSETTA")) // 2 if model == "gp5" else 0
     a = Asm({"ROSETTA_BASE": pf["rosetta_base"], "BIG_COL": big_col})
     code = a.assemble(src)
@@ -257,6 +282,9 @@ def build(out, model="gp5", rom_path=None):
     bad = a.check(bytes(rom), 0)
     assert not bad, bad
     sy = a.syms
+
+    # 3a0. power-on -> boot guard -> Sony's main init
+    patch(rom, 0x0256, "54 01 18 12", bytes([0x13, 0x00, sy["bg_boot"] >> 8, sy["bg_boot"] & 0xFF]))
 
     # 3a. page-1 stub so page-0 Rosetta can PJSR Sony's live-coefficient routine (it ends in RTS, not PRTS)
     patch(rom, sy["CWRITE_P1"], "ff ff ff ff ff", pf["cwrite_stub"])
@@ -303,8 +331,17 @@ def build(out, model="gp5", rom_path=None):
     patch(rom, pf["play_entry"], "04 04 8d", bytes([0x10, sy["ros_entry"] >> 8, sy["ros_entry"] & 0xFF]))
     patch(rom, 0x0653, "58 02 bc", "58 00 01")                       # MOV.W #1,R0 (hold)
 
+    if bootlog:                                                      # diagnostic build: see src/bootlog.asm
+        for a_ in BOOTLOG + BOOTLOG_TICK:
+            g = sy["bl_go"] if a_ < 0x10000 else BOOTLOG_G1 & 0xFFFF
+            rom[a_ + 1:a_ + 3] = bytes([g >> 8, g & 0xFF])
+        patch(rom, 0x0523, "04 00 8d", bytes([0x18, sy["bl_tick0"] >> 8, sy["bl_tick0"] & 0xFF]))
+        rom[pf["play_entry"] + 1:pf["play_entry"] + 3] = bytes([sy["bl_done"] >> 8, sy["bl_done"] & 0xFF])
+        patch(rom, BOOTLOG_G1, b"\xff" * 7, bytes([0xBF, 0x90, 0x03, 0x00, sy["bl_disp"] >> 8, sy["bl_disp"] & 0xFF, 0x19]))
+
     # 5. Hex girl boot (GP5: page-1 free space; MP5: right after the Rosetta code in page 0)
     an = dict(pf["anim"])
+    if bootlog: an["limit"] = BOOTLOG_G1 - 1
     if an["player"] is None: an["player"] = (hi + 16) & ~15
     an["hook_tail"] = b"\x19\x00"                                   # RTS after the player: no stock logo
     px, durs = anim_build.load_frames(os.path.join(ROOT, "frames", "rosetta_boot.gif"))
@@ -784,10 +821,37 @@ def emu_mp5freeze_test(img, model, sy):
     return dict(hits, dds_log=e.ram[0x79F0], dds_tick=e.ram[0x79F1])
 
 
+def emu_foreign_prog_test(img, model, sy):
+    """Boot guard: a user program with the other model's effect numbers as the last-used program must not hang the
+    power-on (CiderMassive: HR-GP5 build in an HR-MP5). Same firmware + clean last boot: the last program is kept."""
+    pf = PLATFORMS[model]
+    def go(typ, fw, on):
+        e = new_emu(img, model)
+        rec = bytearray(img[pf["presets"]:pf["presets"] + PRESET_LEN])
+        if typ is not None:
+            for a, _ in pf["blocks"]: rec[a + 1:a + 0x0C] = bytes([typ]) * 0x0B
+            for a in range(0x30, 0xA8, 3): rec[a] = typ
+        e.ram[0x13E0:0x13E0 + PRESET_LEN] = rec                      # user program 100
+        e.ram[0x62A1] = 100; e.ram[0x79F8:0x79FB] = fw + bytes([on])
+        try: e.run(1_500_000)
+        except Exception: return None, e
+        return (e.ram[0x7010] << 8 | e.ram[0x7011]) == sy["pg_root"], e
+    me = bytes.fromhex(pf["code_md5"][:4])
+    bad, _ = go(0x7E, me, 0)                                         # guard has no reason to act: this is the hang
+    assert not bad, "the bad program boots without the guard: the test proves nothing"
+    for name, fw, on in (("other firmware", b"\x12\x34", 0), ("last boot hung", me, 0xA5)):
+        ok, e = go(0x7E, fw, on)
+        assert ok and e.ram[0x62A1] == 0 and e.ram[0x79FA] == 0 and bytes(e.ram[0x79F8:0x79FA]) == me, name
+    ok, e = go(None, me, 0)
+    assert ok and e.ram[0x62A1] == 100, "a good last program was dropped"
+    return "ok"
+
+
 if __name__ == "__main__":
     import time
     args = sys.argv[1:]
     test = "--test" in args
+    bootlog = "--bootlog" in args
     rom_path = None
     if "--rom" in args:
         rom_path = args[args.index("--rom") + 1]
@@ -795,12 +859,14 @@ if __name__ == "__main__":
     args = [a for a in args if not a.startswith("--")]
     model = args[0].lower() if args else "gp5"
     if model not in PLATFORMS: sys.exit("model is gp5 or mp5: python tools/rosetta_build.py mp5 --rom <your dump>")
+    if bootlog and model != "gp5": sys.exit("--bootlog is for the gp5 build")
     t0 = time.time()
     out = os.path.join(ROOT, "build", PLATFORMS[model]["out"])
     var = load_dump(model, rom_path)[2]
     if var: out = out[:-4] + "_sony%s.bin" % var["ver"][1].decode()[3:].replace(".", "")
+    if bootlog: out = out[:-4] + "_BOOTLOG.bin"
     print("Rosetta %s for the %s: assembling, about a minute ..." % (VERSION, NAMES[model]), flush=True)
-    img, sy = build(out, model, rom_path)
+    img, sy = build(out, model, rom_path, bootlog)
     print("burn files (%d s):" % (time.time() - t0), flush=True)
     print("   ", out, "  (27C1001)")
     print("   ", out[:-4] + "_SST39SF040_x4.bin", "  (SST39SF040)")
@@ -810,7 +876,7 @@ if __name__ == "__main__":
         print("boots into ROSETTA, EXIT stays:", emu_boots_into_rosetta(bytes(img), model, sy))
         print("done. (python tools/rosetta_build.py %s --test runs the full emulator suite, 10-20 minutes)" % model)
         sys.exit(0)
-    steps = 6 + (6 if "keys" in PLATFORMS[model] else 0)
+    steps = 7 + (6 if "keys" in PLATFORMS[model] else 0)
     n = [0]
     def step(what):
         n[0] += 1
@@ -822,6 +888,7 @@ if __name__ == "__main__":
     step("power-on"); print("power-on with HEX GIRL off, top text row after 0.27 s:", repr(emu_boot_skip(bytes(img), ram, model)))
     step("boot"); print("boots into ROSETTA, EXIT stays:", emu_boots_into_rosetta(bytes(img), model, sy))
     step("rocker / encoder"); print("rocker / encoder:", emu_jog_test(bytes(img), model, sy))
+    step("foreign last program"); print("foreign last program:", emu_foreign_prog_test(bytes(img), model, sy))
     step("INPUT page"); lv, ups = emu_input_test(bytes(img), model)
     print("INPUT page: ADC L/R segments", lv, " c(05) sent:", " ".join("%02X" % u for u in ups))
     if "keys" in PLATFORMS[model]:
