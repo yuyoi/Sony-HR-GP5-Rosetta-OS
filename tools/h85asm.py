@@ -169,8 +169,11 @@ class Asm:
     def assemble(s, text):
         lines = text.splitlines()
         s.force16 = {}
-        for p in range(6):
-            final = p >= 4
+        p, before = 0, None
+        while True:                                       # until no label moves any more (a short branch shrinks the
+            now = dict(s.syms); final = p >= 4 and now == before      # code, which can make the next one short ...);
+            if p > 60: raise AsmError("labels do not settle")         # the final pass then uses settled addresses
+            before = now; p += 1
             s.out = {}; s.lst = []
             pc = 0
             defined = set()
@@ -210,7 +213,9 @@ class Asm:
                 for k, x in enumerate(b): s.out[pc + k] = x
                 s.lst.append((pc, b, raw.strip(), mn))
                 pc += len(b)
-        return s.out
+            if final:
+                assert s.syms == now, "labels moved in the final pass"
+                return s.out
 
     def check(s, image, base_page):
         """disassemble every instruction from the image and compare lengths"""

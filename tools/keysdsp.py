@@ -46,8 +46,10 @@ def ref(o, t): o.ref = t; return o            # an M read of that named write (d
 def after(o, *thr): o.after = thr; return o   # this op waits until those threads are done
 
 
-DIRECT_C = ("PH", "LVL", "OPH", "PA0", "PA1")  # state cells (read and written) + voice read addresses: direct address
-def is_direct(x): return any(x == p or (x.startswith(p) and x[len(p):].isdigit()) for p in DIRECT_C)
+DIRECT_C = ("PH", "LVL", "OPH", "PA0", "PA1", "XA0", "XA1")  # state cells (read and written) + voice read addresses: direct address
+DIRECT_1 = ("XG", "XSC", "XHF", "XMSK", "K15")     # CRUSH: used several times, never next to a direct dmem word
+CRUSH_LINK = [False]                               #   (only there: the synth programs stream K15)
+def is_direct(x): return (CRUSH_LINK[0] and x in DIRECT_1) or any(x == p or (x.startswith(p) and x[len(p):].isdigit()) for p in DIRECT_C)
 def _c(x): return ("dir", x) if is_direct(x) else ("str", x)   # "str": a c*+ stream slot, placed by the linker
 def _d(x): return x if isinstance(x, tuple) else ("dir", x)
 def ptr(name, inc=False): return ("id", inc, name)             # d via the id pointer (expected cell, checked at link)
@@ -145,6 +147,32 @@ def threads(nv=NV, raw=False):
                 tag(mpyca("K15"), "X"), ref(smhc(n("PA0")), "X"),
                 rde(n("PA0")), srbd(n("SV") + ".w"),                                    # the nearest sample, as it is
                 lacc(n("KD")), lmhc(n("KT")), macca(n("LVL")), smhc(n("LVL"))])
+    return T
+
+
+def crush_threads():
+    """CRUSH: the live input through a sampler's front end, per channel:
+      Y = XT0 si0 + XT1 si1 (Sony's own mix) -> DRIVE: two clipping stages of 7 XG each -> scaled by 1 - half a step
+      -> + half a step, & BITS (rounded: a quiet input stays silent) -> delay RAM; the read address = the age's low bits,
+      so a sample is held 2^RATE times -> resonant low-pass (the synth's) -> XDRY Y + XWET held + XLP low-pass."""
+    T = {}
+    T["in"] = ([], [dis(0, "IN0"), dis(1, "IN1"), dis(2, "IN2"), dis(3, "IN3")])
+    T["age"] = ([], [lacd("AGE.r"), addc("ONE16"), sacd("AGE.w"), andc("XRM"), tag(mpyca("K15"), "X"),
+                     addc("HRAM"), tag(mpyca("K15"), "X1"), ref(smhc("XA0"), "X"), ref(smhc("XA1"), "X1")])
+    stage = lambda: [mpyca("XG"), macsca("XG"), macsca("XG"), macsca("XG")]
+    for ch, L in enumerate("LR"):
+        T["cr" + L] = (["in", "age"], [
+            mpydc("IN%d" % ch, "XT0" + L), macdc("IN%d" % (ch + 2), "XT1" + L), smhd("Y" + L),
+            lacd("Y" + L)] + stage() + [smhd("D" + L), lacd("D" + L)] + stage() + [smhd("E" + L),
+            lacd("E" + L), mpyca("XSC"), smhd("S" + L), lacd("S" + L), addc("XHF"), andc("XMSK"), sacd("Q" + L),
+            wre("Q" + L, "ZERO" if ch == 0 else "HWR"), rde("XA%d" % ch), srbd("H" + L)])
+        T["out" + L] = (["cr" + L], [
+            mpydc("H" + L, "ONE" + L), macdc("LP%s.r" % L, "FM1" + L), macdc("BP%s.r" % L, "FMQ" + L),
+            macdc("BP%s.r" % L, "FMF" + L), smhd("HP" + L),
+            lmhd("BP%s.r" % L), macdc("HP" + L, "FF1" + L), smhd("BP%s.w" % L),
+            lmhd("LP%s.r" % L), macdc("BP%s.r" % L, "FF2" + L), smhd("LP%s.w" % L),
+            mpydc("Y" + L, "XDRY" + L), macdc("H" + L, "XWET" + L), macdc("LP%s.r" % L, "XLP" + L), domh(ch)])
+    T["so1"] = (["in"], [dos(2, "IN2"), dos(3, "IN3")])
     return T
 
 
@@ -482,11 +510,13 @@ def init_values(nv=NV, platform="mp5"):
     for vv in range(nv):
         v.update({"DL%d" % vv: 0x10000, "PH%d" % vv: 0, "XM%d" % vv: XM_SYNTH, "KD%d" % vv: q31(0.999),
                   "KT%d" % vv: 0, "LVL%d" % vv: 0, "PA0%d" % vv: 0, "PA1%d" % vv: 0})
+    v.update(XA0=0, XA1=0, XRM=0, HRAM=0x80000000, HWR=0x8000, XG=q31(1 / 7.0), XSC=0x7FFFFFFF, XHF=0, XMSK=0xFFFFFFFF)
     th0, th1 = (0.5, 1.0) if platform == "mp5" else (0.625, 0.0)     # Sony's own so0 mix
     for L in "LR":
         v.update({"VIN" + L: q31(1.0), "VXF" + L: q31(0.5), "FM1" + L: 0x80000000, "FMQ" + L: q31(-1.0),
                   "FMF" + L: q31(-0.5), "FF1" + L: q31(0.5), "FF2" + L: q31(0.5),
-                  "TH0" + L: q31(th0), "TH1" + L: q31(th1)})
+                  "TH0" + L: q31(th0), "TH1" + L: q31(th1), "XT0" + L: q31(th0), "XT1" + L: q31(th1), "ONE" + L: q31(1.0),
+                  "XDRY" + L: q31(1.0), "XWET" + L: 0, "XLP" + L: 0})
     return v
 
 
@@ -509,6 +539,20 @@ class Image:
         s.cmem = cmem_init(s.cadr, s.cslot, nv, platform)
         s.nv = nv; s.raw = raw
 
+    @classmethod
+    def crush(cls, platform):
+        s = cls.__new__(cls)
+        CRUSH_LINK[0] = True
+        try:
+            s.words = best_schedule(crush_threads(), 300, nv=0)
+            s.lines, s.cadr, s.cslot, s.dadr = link(s.words, 0)
+        finally: CRUSH_LINK[0] = False
+        s.prog = tms57sim.assemble(s.lines)
+        for l, w in zip(s.lines, s.prog): assert tms57dis.dis(w) == l, (l, tms57dis.dis(w))
+        s.cmem = cmem_init(s.cadr, s.cslot, 0, platform)
+        s.nv = 0; s.raw = False
+        return s
+
     def addrs(s, name):
         """Every cmem address holding coefficient `name` (stream copies + direct)."""
         r = [a for a, n in s.cslot.items() if n == name]
@@ -518,6 +562,11 @@ class Image:
 
 
 _cache = {}
+def build_crush(platform="mp5"):
+    if ("crush", platform) not in _cache: _cache[("crush", platform)] = Image.crush(platform)
+    return _cache[("crush", platform)]
+
+
 def build(nv=NV, platform="mp5", raw=False):
     if raw and nv == NV: nv = NV_RAW
     if (nv, platform, raw) not in _cache: _cache[(nv, platform, raw)] = Image(nv, platform, raw=raw)
@@ -533,8 +582,9 @@ HOST_LISTS = lambda nv: {
     "KT": ["KT%d" % v for v in range(nv)], "XM": ["XM%d" % v for v in range(nv)],
     "FF": ["FF1L", "FF2L", "FF1R", "FF2R"], "FMF": ["FMFL", "FMFR"], "FMQ": ["FMQL", "FMQR"],
     "VIN": ["VINL", "VINR"], "VXF": ["VXFL", "VXFR"], "TH0": ["TH0L", "TH0R"], "TH1": ["TH1L", "TH1R"],
-    "RGIN": ["RG0", "RG2"], "RGWAVE": ["RGS", "RGW", "RGP"]}
-HOST_ONE = ("MREC", "AMASK", "PWT", "BITS")
+    "RGIN": ["RG0", "RG2"], "RGWAVE": ["RGS", "RGW", "RGP"],
+    "XDRY": ["XDRYL", "XDRYR"], "XWET": ["XWETL", "XWETR"], "XLP": ["XLPL", "XLPR"]}
+HOST_ONE = ("MREC", "AMASK", "PWT", "BITS", "XRM", "XG", "XSC", "XHF", "XMSK")       # X..: CRUSH
 VOICE_LISTS = ("DL", "PH", "KD", "KT", "XM")
 
 
@@ -560,8 +610,8 @@ def kat_bytes(im):
 
 
 def gen_asm(ims, platform="mp5"):
-    """ims: [the 8-voice image (SMOOTH), the RAW image]"""
-    hq, rw = ims
+    """ims: [the 8-voice image (SMOOTH), the RAW image, CRUSH]"""
+    hq, rw, cx = ims
     p, c = image_bytes(hq.prog, hq.cmem)
     p2, c2 = image_bytes(rw.prog, rw.cmem)
     assert len(p) == len(p2) and len(c) == len(c2)
@@ -570,16 +620,24 @@ def gen_asm(ims, platform="mp5"):
            "        .equ KEYS_PROG_LEN, %d" % len(p), "        .equ KEYS_CMEM_LEN, %d" % len(c),
            "        .equ KNV_HQ, %d" % hq.nv, "        .equ KNV_RAW, %d" % rw.nv, "        .equ KNVMAX, %d" % NVMAX,
            "        .equ KAT_LEN, %d" % n]
+    out.append("        .equ KX_PROG_LEN, %d" % (6 + 3 * len(cx.prog)))
     for k, o in lay.items(): out.append("        .equ KA_%s, K_KAT+%d" % (k, o))
     def blob(label, data):
         out.append(label + ":")
         for i in range(0, len(data), 16): out.append("        .db     " + ", ".join("0x%02X" % b for b in data[i:i + 16]))
-    blob("kat_hq", kat_bytes(hq)); blob("kat_raw", kat_bytes(rw))
+    blob("kat_hq", kat_bytes(hq)); blob("kat_raw", kat_bytes(rw)); blob("kat_crush", kat_bytes(cx))
     out.append("        .align 2")
     def t32(label, vals):
         out.append(label + ":")
         for i in range(0, len(vals), 4):
             out.append("        .dw     " + ", ".join("0x%04X, 0x%04X" % (v >> 16 & 0xFFFF, v & 0xFFFF) for v in vals[i:i + 4]))
+    def octave(label, f):                        # notes 132..143; src/keys.asm lknote shifts them down, rounded
+        top = [int(round(f(132 + r))) for r in range(12)]
+        for i in range(128):
+            n = 11 - i // 12
+            got, want = (top[i % 12] + (1 << (n - 1))) >> n, int(round(f(i)))
+            assert abs(got - want) <= 1, (label, i, got, want)
+        t32(label, top)
     t32("kt_lvl", [q31((v / 99.0) ** 2) for v in range(100)])
     t32("kt_lin", [q31(v / 99.0) for v in range(100)])
     taus = [0.001 * 10 ** (4.0 * v / 99) for v in range(100)]
@@ -589,9 +647,9 @@ def gen_asm(ims, platform="mp5"):
     for i in range(0, 100, 10): out.append("        .dw     " + ", ".join(str(v) for v in atk[i:i + 10]))
     t32("kt_cut", [q31(2 * math.sin(math.pi * min(30 * (7000 / 30.0) ** (v / 98.0), 7000) / FS)) for v in range(100)])
     t32("kt_res", [q31(min(0.99999, (0.08 / 1.0) ** (v / 99.0))) for v in range(100)])
-    t32("kt_note", [int(round(65536 * 2 ** ((i - 64) / 12.0))) for i in range(128)])
+    octave("kt_note", lambda i: 65536 * 2 ** ((i - 64) / 12.0))
     # SYNTH, by MIDI note: concert pitch on the hardware (the DSP runs at 48 kHz: measured, the wavetable plays 750 Hz)
-    t32("kt_nsyn", [int(round(65536 * synth_ratio(n))) for n in range(128)])
+    octave("kt_nsyn", lambda n: 65536 * synth_ratio(n))
     # BITS 16 / 12 / 8 / 6 / 4: the mask on the A register (sample in the top 24 bits) before the RAM write
     t32("kt_bits", [0xFFFFFFFF, 0xFFF00000, 0xFF000000, 0xFC000000, 0xF0000000])
     def sparse(label, cm):                       # coefficients: n, then n x (address, 4 bytes); keys_load fills the rest with 0
@@ -602,6 +660,7 @@ def gen_asm(ims, platform="mp5"):
         blob(label, bytes(data))
     blob("keys_prog", p); blob("keys_prog_r", p2)
     sparse("keys_cmz", hq.cmem); sparse("keys_cmz_r", rw.cmem)
+    blob("keys_prog_x", image_bytes(cx.prog, cx.cmem)[0][:6 + 3 * len(cx.prog)]); sparse("keys_cmz_x", cx.cmem)
     return "\n".join(out) + "\n"
 
 

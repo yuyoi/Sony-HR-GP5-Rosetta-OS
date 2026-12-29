@@ -3,7 +3,8 @@ load a TMS57002 program + coefficient image, poke single coefficients, go back t
 
 Messages (any MIDI channel):
   CC 119          >= 64 open the DDS-DSP SAMPLER page, < 64 leave it (from any ROSETTA page)
-  CC 20 .. 42     the page's settings in order (SETTINGS below), value clamped to the setting's range
+  CC 118          the same for the CRUSH page
+  CC 20 .. 49     the pages' settings in order (SETTINGS below), value clamped to the setting's range
   notes, CC 64, CC 120 / 123   play the voices (all 16 channels)
   SysEx F0 7D 52 cmd .. F7  (7D = non-commercial, 52 = 'R'):
     10 oh ol n..  image bytes as nibble pairs (high first) at offset oh * 128 + ol of the H8's buffer
@@ -17,8 +18,9 @@ set NAME V | note N [VEL] [SECS] | rom | poke ADDR HEX
 import os, sys, time
 
 SETTINGS = ["PLAY", "NOTE", "CHORD", "MODE", "SINE", "SAW", "PULSE", "WIDTH", "SOURCE", "ATTACK", "DECAY", "SUSTAIN",
-            "RELEASE", "CUTOFF", "RESONANCE", "SPREAD", "VOLUME", "THRU", "ROOT", "VOICES", "BITS", "RATE", "GLITCH"]
-CC_PAGE, CC_FIRST = 119, 20
+            "RELEASE", "CUTOFF", "RESONANCE", "SPREAD", "VOLUME", "THRU", "ROOT", "VOICES", "BITS", "RATE", "GLITCH",
+            "XBITS", "XRATE", "XDRIVE", "XCUTOFF", "XRESONANCE", "XMIX", "XLEVEL"]          # X..: the CRUSH page
+CC_PAGE, CC_CRUSH, CC_FIRST = 119, 118, 20
 HDR = [0xF0, 0x7D, 0x52]
 CHUNK = 48                                   # image bytes per SysEx message (96 nibbles)
 
@@ -38,6 +40,7 @@ def image(prog, cmem, st0=0x010820, st1=0x000020):
 
 
 def cc_page(on): return [0xB0, CC_PAGE, 127 if on else 0]
+def cc_crush(on): return [0xB0, CC_CRUSH, 127 if on else 0]
 def cc_set(name, v): return [0xB0, CC_FIRST + SETTINGS.index(name), max(0, min(127, int(v)))]
 def sx_load(): return HDR + [0x11, 0xF7]
 def sx_rom(): return HDR + [0x13, 0xF7]
@@ -81,6 +84,7 @@ if __name__ == "__main__":
     L = Link()
     if a[0] == "open": L.page(True)
     elif a[0] == "close": L.page(False)
+    elif a[0] == "crush": L.raw(cc_crush(True), 1.5)
     elif a[0] == "set": L.set(a[1].upper(), int(a[2]))
     elif a[0] == "rom": L.rom()
     elif a[0] == "poke": L.coef(int(a[1], 0), int(a[2], 16))

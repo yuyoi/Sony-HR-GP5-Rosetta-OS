@@ -13,7 +13,7 @@ except ImportError: VARIANTS = {}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-VERSION = "0.4.12"
+VERSION = "0.4.13"
 PRESET_LEN = 0xB0
 
 # HR-MP5 Ver1.11 dumps differ in filler bytes (between routines, after RTS) and the factory programs: 1.11E has values
@@ -86,6 +86,9 @@ PLATFORMS = {
 KEYS_ITEM = """        .dw     l_keys
         .db     K_SUB, 0
         .dw     pg_keys, 0
+        .dw     t_crush
+        .db     K_SUB, 0
+        .dw     pg_crush, 0
 """
 
 
@@ -102,8 +105,9 @@ KEYS_ABOUT = """        .dw     l_dlog
 
 
 def root_key(k, model):
-    """root-menu row keys: with the synth the root has DDS-DSP SAMPLER as row A, the rest one row down"""
-    if model in PLATFORMS and "keys" in PLATFORMS[model] and k in "ABCDE": return chr(ord(k) + 1)
+    """root-menu row keys: with the synth the root has DDS-DSP SAMPLER and BIT CRUSH as rows A and B,
+    the rest two rows down (E: row 7, past the keys)"""
+    if model in PLATFORMS and "keys" in PLATFORMS[model] and k in "ABCDE": return chr(ord(k) + 2)
     return k
 
 
@@ -267,7 +271,7 @@ def build(out, model="gp5", rom_path=None, bootlog=False):
     ros = ros.replace('v_base:   .asciz "SONY 1.03E"', 'v_base:   .asciz "%s"' % pf["base_text"])
     has_keys = "keys" in pf
     ros = ros.replace(";@KEYS_ITEM\n", KEYS_ITEM if has_keys else "")
-    src += "\n        .equ ROOT_N, %d\n" % (6 if has_keys else 5)
+    src += "\n        .equ ROOT_N, %d\n" % (7 if has_keys else 5)
     ros = ros.replace(";@KEYS_ABOUT\n", KEYS_ABOUT if has_keys else "")
     src += "\n        .equ ABOUT_N, %d\n" % (6 if has_keys else 4)
     src += "\n" + ros
@@ -276,7 +280,8 @@ def build(out, model="gp5", rom_path=None, bootlog=False):
     if has_keys:                                                     # DDS-DSP SAMPLER (src/keys.asm + tools/keysdsp.py)
         import keysdsp
         src += "\n" + open(os.path.join(ROOT, "src", "keys.asm"), encoding="utf-8").read()
-        src += "\n" + keysdsp.gen_asm([keysdsp.build(platform=model), keysdsp.build(platform=model, raw=True)], model)
+        src += "\n" + keysdsp.gen_asm([keysdsp.build(platform=model), keysdsp.build(platform=model, raw=True),
+                                      keysdsp.build_crush(model)], model)
     else:
         src += "\nkeys_apply:\nkeys_boot:\nkeys_isr:\n        RTS\nkeys_tick:\n        CLR.W   R0\n        RTS\n"
     src += "\n" + gen_tables(rom, pf)
@@ -397,7 +402,7 @@ def emu_tour(img, shots, model="gp5"):
              (root_key("D", model), "04_boot_page"), ("EDIT", "05_boot_edit"), ("dial-1", "06_boot_off"), ("EXIT", "07_boot_edit_off"),
              ("EXIT", "08_back_root"), (root_key("A", model), "09_mod"), ("rock+1", None), ("EDIT", "10_mod_rate_edit"),
              ("dial+7", "11_rate_27"), ("EXIT", None), ("rock+3", "12_mod_scrolled"), ("EXIT", None),
-             (root_key("E", model), "13_about"), ("EXIT", None), (root_key("C", model), "15_input"), ("E", "15b_input_source"), ("dial-1", "16_input_src_si0"),
+             *([("dial+4", None), ("EDIT", "13_about")] if root_key("E", model) == "G" else [("E", "13_about")]), ("EXIT", None), (root_key("C", model), "15_input"), ("E", "15b_input_source"), ("dial-1", "16_input_src_si0"),
              ("EXIT", None), ("EXIT", None), ("EXIT", "14_back_to_system")]
     for k, name in steps:
         if k.startswith("dial"): e.dial(int(k[4:]), 150000)
@@ -760,6 +765,100 @@ def emu_raw_test(img, model, sy):
                 glitch_masks=len(jumps))
 
 
+def emu_crush_test(img, model, sy):
+    """BIT CRUSH from the panel: its program goes in byte-exact (Sony gated), and the H8's writes replayed into the
+    simulator with a live input give the right steps, hold, drive, filter, mix and level; CC 119 / 118 swap between the
+    synth and CRUSH, each with its own program; EXIT brings Sony's program back."""
+    import dsplog, keysdsp, keyslink, tms57sim, math
+    im, hq = keysdsp.build_crush(model), keysdsp.build(platform=model)
+    e = new_emu(img, model); e.run(1_500_000)
+    e.dsplog = []
+    def page(): return e.ram[0x7010] << 8 | e.ram[0x7011]
+    def send(bs, steps=400000):
+        e.midi_in += list(bs); e.run(len(bs) * 600 + steps)
+    def loaded(mark, i, what):
+        d, _ = dsplog.decode(e.dsplog[mark:])
+        assert d.loads == 1 and d.prog[:len(i.prog)] == i.prog and not any(d.prog[len(i.prog):]) and \
+            all(d.cmem.get(a, 0) == i.cmem[a] for a in range(256)), "%s: program not byte-exact (%d loads)" % (what, d.loads)
+        return d
+    mark = []
+    e.trace = lambda em, pc: mark.append(len(em.dsplog)) if pc == sy["kld_done"] and not mark else None
+    for k in ("SYSTEM", "B", "B"): e.press(k)
+    e.run(800_000); e.trace = None
+    assert page() == sy["pg_crush"] and e.ram[0x70A0] == 1 and e.ram[0x7AC6] == 2, "BIT CRUSH page did not open"
+    d = loaded(0, im, "open")
+    t = tms57sim.TMS(); t.load(d.st0, d.st1, d.prog, [d.cmem.get(i, 0) for i in range(256)])
+    done, host = [len(dsplog.decode(e.dsplog[:mark[0]])[0].updates)], set()      # (Sony's own writes before the load)
+    first = done[0]
+    for n in ("XRM", "XG", "XSC", "XHF", "XMSK") + tuple(x + c for x in ("XDRY", "XWET", "XLP", "FF1", "FF2", "FMF", "FMQ") for c in "LR"):
+        host.update(im.addrs(n))
+    th0, th1 = (0.5, 1.0) if model == "mp5" else (0.625, 0.0)
+    def play(amp, n=3000, w=0.05):               # sine into si0 (L, R = cosine), half of it into si1
+        d, _ = dsplog.decode(e.dsplog)
+        stray = sorted(set(a for a, v in d.updates[first:]) - host)
+        assert not stray, "stray writes: %s" % stray
+        assert d.loads == 1, "a program load while CRUSH owns the DSP"
+        for a, v in d.updates[done[0]:]: t.host_update(a, v); t.sample(); t.sample()
+        done[0] = len(d.updates)
+        q = lambda x: int(x * 0x7FFFFF) & 0xFFFFFF
+        out, dry = [], []
+        for i in range(n):
+            a, b = amp * math.sin(i * w), amp * math.cos(i * w)
+            o = t.sample((q(a), q(b), q(a / 2), q(b / 2)))
+            out.append(tuple((v - (1 << 24) if v >> 23 else v) / 8388608 for v in o[:2]))
+            dry.append(((th0 + th1 / 2) * a, (th0 + th1 / 2) * b))
+        return out[n // 3:], dry[n // 3:]
+    def runs(y): return len(y) / (1 + sum(y[i] != y[i - 1] for i in range(1, len(y))))
+    def on_grid(y, bits, gain=1.0): return max(abs(v / gain * 2 ** (bits - 1) - round(v / gain * 2 ** (bits - 1))) for v in y)
+    for o in PLATFORMS[model]["poke"]: e.ram[0x1280 + o] ^= 0x03      # Sony parameter changes meanwhile: gated
+    e.run(200_000)
+    y, x = play(0.8)
+    for c in (0, 1):                                                  # defaults: 8 BIT, 2X, all wet
+        s = [v[c] for v in y]
+        assert on_grid(s, 8) < 0.02 and len(set(s)) > 40 and 1.9 < runs(s) < 2.6, (c, on_grid(s, 8), len(set(s)), runs(s))
+        assert max(abs(a[c] - b[c]) for a, b in zip(y, x)) < 0.08, "crushed signal far from the input"
+    send(keyslink.cc_set("XBITS", 4)); send(keyslink.cc_set("XRATE", 3))
+    y, _ = play(0.8); s = [v[0] for v in y]
+    steps4 = len(set(s))
+    assert steps4 <= 16 and on_grid(s, 4) < 0.01 and runs(s) >= 7.9, "4 BIT 8X: %d levels, runs %.1f" % (steps4, runs(s))
+    y, _ = play(0.03)
+    assert not any(a or b for a, b in y), "4 BIT: a quiet input is not silent"
+    send(keyslink.cc_set("XDRIVE", 99))
+    y, _ = play(0.03)
+    got, want = max(a for a, _ in y), 16 * 0.03 * (th0 + th1 / 2)     # x 16, then the nearest 4-bit step
+    assert abs(got - want) <= 1 / 16 + 0.002, "DRIVE 99 on a quiet input: %.3f, want %.3f" % (got, want)
+    send(keyslink.cc_set("XDRIVE", 0)); send(keyslink.cc_set("XBITS", 0)); send(keyslink.cc_set("XRATE", 0))
+    y, _ = play(0.5, w=1.0); hi = max(a for a, _ in y)
+    send(keyslink.cc_set("XCUTOFF", 40))
+    y, _ = play(0.5, w=1.0); lp = max(a for a, _ in y)
+    y, x = play(0.5, n=6000, w=0.004); lo = max(a for a, _ in y)
+    assert lp < 0.05 * hi and lo > 0.8 * max(a for a, _ in x), "CUTOFF 40: high %.4f (open %.4f), low %.3f" % (lp, hi, lo)
+    send(keyslink.cc_set("XMIX", 0)); send(keyslink.cc_set("XBITS", 4))
+    y, x = play(0.5)
+    err = max(abs(a[c] - b[c]) for a, b in zip(y, x) for c in (0, 1))
+    assert err < 0.001, "MIX 0 is not Sony's own dry mix (%.4f)" % err
+    send(keyslink.cc_set("XLEVEL", 0))
+    y, _ = play(0.5); assert max(abs(v) for a in y for v in a) < 1e-4, "LEVEL 0 not silent"
+    for n in ("XDRIVE", "XBITS", "XRATE", "XCUTOFF", "XRESONANCE", "XMIX", "XLEVEL", "VOICES", "CUTOFF", "BITS"):
+        send(keyslink.cc_set(n, 1), 100_000)
+    play(0.1)                                                         # (the synth's CCs: no load, no stray writes)
+    send(keyslink.cc_set("VOICES", 0), 200_000)
+    m = len(e.dsplog); send(keyslink.cc_page(True), 2_000_000)
+    assert page() == sy["pg_keys"] and e.ram[0x7AC6] == 0; loaded(m, hq, "CRUSH -> synth")
+    m = len(e.dsplog); send(keyslink.cc_crush(True), 2_000_000)
+    assert page() == sy["pg_crush"] and e.ram[0x7AC6] == 2; loaded(m, im, "synth -> CRUSH")
+    m = len(e.dsplog); e.press("EXIT"); e.run(2_000_000)
+    assert page() == sy["pg_keys"]; loaded(m, hq, "EXIT to the synth")
+    e.press("EXIT"); e.run(1_500_000)
+    assert page() == sy["pg_crush"]
+    e.press("EXIT")
+    for _ in range(100): e.run(20000)
+    assert e.ram[0x70A0] == 0, "K_OWN still set"
+    e0 = new_emu(img, model); e0.dsplog = []; e0.run(1_500_000)
+    assert dsplog.decode(e.dsplog)[0].prog == dsplog.decode(e0.dsplog)[0].prog, "Sony's program is not back"
+    return dict(words=len(im.lines), levels_4bit=steps4, dry_err=round(err, 6), lp="%.4f / %.4f" % (lp, hi))
+
+
 def emu_link_test(img, model, sy):
     """The MIDI link (tools/keyslink.py) from the ROSETTA home screen: CC 119 opens the page, a CC sets VOLUME, SysEx
     uploads a marked program + coefficient image and loads it (byte-exact at the TMS57002), pokes one coefficient,
@@ -931,7 +1030,7 @@ if __name__ == "__main__":
         print("boots into ROSETTA, EXIT stays:", emu_boots_into_rosetta(bytes(img), model, sy))
         print("done. (python tools/rosetta_build.py %s --test runs the full emulator suite, 10-20 minutes)" % model)
         sys.exit(0)
-    steps = 7 + (7 if "keys" in PLATFORMS[model] else 0)
+    steps = 7 + (8 if "keys" in PLATFORMS[model] else 0)
     n = [0]
     def step(what):
         n[0] += 1
@@ -951,6 +1050,7 @@ if __name__ == "__main__":
         step("MIDI IN"); print("MIDI IN:", emu_midi_test(bytes(img), model, sy))
         step("MIDI link"); print("MIDI link:", emu_link_test(bytes(img), model, sy))
         step("15 RAW"); print("15 RAW:", emu_raw_test(bytes(img), model, sy))
+        step("BIT CRUSH"); print("BIT CRUSH:", emu_crush_test(bytes(img), model, sy))
         step("HR-MP5 freeze"); print("HR-MP5 freeze (tick DSP reads gated):", emu_mp5freeze_test(bytes(img), model, sy))
         step("Sony gated"); print("THRU + Sony program changes on the page:", emu_own_test(bytes(img), model, sy))
         step("boot after power-off"); print("boot after power-off on the page:", emu_bootown_test(bytes(img), model, sy))

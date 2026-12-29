@@ -35,8 +35,16 @@
         .equ K_BITS, K_SET+20            ; 0..4 = 16 / 12 / 8 / 6 / 4-bit RAM writes (RAW)
         .equ K_RATE, K_SET+21            ; 0..4 = each read position held 1 / 2 / 4 / 8 / 16 samples
         .equ K_GLITCH, K_SET+22          ; 0..99 = random jumps of the voices' read masks
-        .equ KS_N, 23
-        .equ K_MAGIC, RV+0x93            ; 0x4D once the defaults are in (layout 3)
+        .equ KX_BITS, K_SET+23           ; CRUSH page (its own values): 0..4 = 16 / 12 / 8 / 6 / 4 bits
+        .equ KX_RATE, K_SET+24           ;   0..4 = each sample held 1 / 2 / 4 / 8 / 16 times
+        .equ KX_DRV, K_SET+25            ;   gain 1 + 3 x, squared: up to 16 (24 dB), clipped
+        .equ KX_CUT, K_SET+26            ;   99 = no filter
+        .equ KX_RES, K_SET+27
+        .equ KX_MIX, K_SET+28
+        .equ KX_LVL, K_SET+29
+        .equ KS_N, 30
+        .equ K_PRG, 0x7AC6               ; the loaded program: 0 = 8 SMOOTH, 1 = 15 RAW, 2 = CRUSH
+        .equ K_MAGIC, RV+0x93            ; 0x4E once the defaults are in (layout 4)
         .equ K_OWN, RV+0xA0              ; 1 = our program is in the TMS57002, Sony's writers are gated
         .equ K_LASTT, RV+0xA1            ; L_TICK at the last keys_tick
         .equ K_RECN, RV+0xA2             ; word: 5 ms ticks of recording left (0 = not recording)
@@ -105,23 +113,41 @@ keys_defaults:                           ; DP = 4
         MOV.B   #0,@K_BITS
         MOV.B   #0,@K_RATE
         MOV.B   #0,@K_GLITCH
-        MOV.B   #0x4D,@K_MAGIC
+        MOV.B   #2,@KX_BITS
+        MOV.B   #1,@KX_RATE
+        MOV.B   #0,@KX_DRV
+        MOV.B   #99,@KX_CUT
+        MOV.B   #0,@KX_RES
+        MOV.B   #99,@KX_MIX
+        MOV.B   #99,@KX_LVL
+        MOV.B   #0x4E,@K_MAGIC
         RTS
 
 ; ---- redraw_loop: load / unload with the page, then send what changed ----
 keys_apply:
         LDC.B   #4,DP
-        CMP.B   #0x4D,@K_MAGIC
+        CMP.B   #0x4E,@K_MAGIC
         BEQ     kap0
         JSR     @keys_defaults
 kap0:   MOV.W   @E_PAGE,R0
         CMP.W   #pg_keys,R0
         BEQ     kap1
+        CMP.W   #pg_crush,R0
+        BEQ     kap1
         TST.B   @K_OWN
         BEQ     kap9
         JMP     @keys_unload
 kap1:   TST.B   @K_OWN
-        BNE     kap2
+        BEQ     kap1b
+        JSR     @kwant                   ; straight from one page to the other (MIDI, the rocker held down): the
+        CMP.B   #2,R0                    ;   other program goes in
+        BEQ     kap1a
+        CMP.B   #2,@K_PRG
+        BEQ     kap1b
+        BRA     kap2
+kap1a:  CMP.B   #2,@K_PRG
+        BEQ     kap2
+kap1b:
         MOV.B   #1,@K_STEP
         CLR.B   @K_LSRC
         CLR.B   @K_SXCMD
@@ -159,6 +185,7 @@ kap9:   RTS
 kh_tab: .dw     kh_play, kh_note, kh_chord, kh_mode, kh_wave, kh_wave, kh_wave, kh_pw, kh_none
         .dw     kh_none, kh_none, kh_sus, kh_rel, kh_filt, kh_filt, kh_vol, kh_vol, kh_thru, kh_note
         .dw     kh_voices, kh_bits, kh_xm, kh_glitch
+        .dw     kx_bits, kx_rate, kx_drv, kx_mix, kx_filt, kx_mix, kx_mix
 
 ; ---- helpers (DP = 4 in and out) ----
 ; kcw: R1 = coefficient address, R4:R5 = value. Interrupts off meanwhile (the tick talks to DSP #2 on the same port).
@@ -292,6 +319,8 @@ kxm3:   AND.W   R0,R4
 kh_voices:                               ; 8 SMOOTH <-> 15 RAW: the other program goes in (voices reset), then every
         TST.B   @K_OWN                   ; setting is sent to it again (redraw_loop)
         BEQ     kvo9
+        CMP.B   #2,@K_PRG                ; CRUSH is in: the synth gets it when its page opens
+        BEQ     kvo9
         MOV.B   @K_PLAY,R0               ; PLAY stays as it was: the redraw sends it and the chord comes back
         MOV.W   R0,@-SP
         CLR.B   @K_LSRC
@@ -404,8 +433,93 @@ kth_g:  SHAR.W  R4                       ; x / 2 + x / 8 (TH1 stays 0)
         ADDX.W  R2,R4
         BRA     kth_s
 
+; ---- CRUSH (its program is the only one with KA_X*; the synth's settings reach none of its coefficients but the
+; filter's, which kh_filt leaves alone while it is loaded) ----
+kx_bits:                                 ; XMSK = the kept bits, XHF = half a step (rounding), XSC = 1 - half a step
+        MOV.W   #KX_BITS,R0
+        MOV.W   #kt_bits,R2
+        JSR     @lk_set
+        MOV.B   @KA_XMSK,R1
+        JSR     @kcw
+        JSR     @neg32                   ; one step
+        SHLR.W  R4
+        ROTXR.W R5
+        MOV.B   @KA_XHF,R1
+        JSR     @kcw
+        NOT.W   R4
+        NOT.W   R5
+        AND.W   #0x7FFF,R4
+        MOV.B   @KA_XSC,R1
+        JMP     @kcw
+
+kx_rate:                                 ; XRM = the age's low bits = how long ago the held sample came in
+        CLR.W   R4
+        CLR.W   R1
+        MOV.B   @KX_RATE,R1
+kxr1:   TST.W   R1
+        BEQ     kxr2
+        SHLL.W  R4
+        ADD.W   #1,R4
+        SUB.W   #1,R1
+        BRA     kxr1
+kxr2:   CLR.W   R5
+        MOV.B   @KA_XRM,R1
+        JMP     @kcw
+
+kx_drv: MOV.W   #KX_DRV,R0               ; XG = (1 + 3 lin) / 7, two stages of 7 XG
+        MOV.W   #kt_lin,R2
+        JSR     @lk_set
+        MOV.W   #0x36DB,R3
+        JSR     @mulq
+        ADD.W   #0x1249,R4
+        MOV.B   @KA_XG,R1
+        JMP     @kcw
+
+kx_mix:                                  ; XDRY = level (1 - mix), level mix -> XWET (CUTOFF 99) or XLP, the other 0
+        MOV.W   #KX_MIX,R0
+        MOV.W   #kt_lin,R2
+        JSR     @lk_set
+        MOV.W   R4,@K_TMP
+        NOT.W   R4
+        AND.W   #0x7FFF,R4
+        JSR     @kxm_l
+        MOV.W   #KA_XDRY,R2
+        JSR     @kxm_s
+        MOV.W   @K_TMP,R4
+        JSR     @kxm_l
+        MOV.W   #KA_XWET,R2
+        MOV.W   #KA_XLP,R0
+        CMP.B   #99,@KX_CUT
+        BEQ     kxm_1
+        MOV.W   #KA_XLP,R2
+        MOV.W   #KA_XWET,R0
+kxm_1:  MOV.W   R0,@K_TMP
+        JSR     @kxm_s
+        CLR.W   R4
+        CLR.W   R5
+        MOV.W   @K_TMP,R2
+        JSR     @kxm_s
+kx_filt:                                 ; CUTOFF / RESONANCE through the synth's own maths
+        CMP.B   #2,@K_PRG
+        BNE     kfl9
+        MOV.W   #KX_CUT,R0
+        BRA     kfl1
+kxm_l:  MOV.W   R4,@K_TMP+2              ; R4 (Q15) * LEVEL -> R4:R5
+        MOV.W   #KX_LVL,R0
+        MOV.W   #kt_lin,R2
+        JSR     @lk_set
+        MOV.W   R4,R3
+        MOV.W   @K_TMP+2,R4
+        JMP     @mulq
+kxm_s:  MOV.W   #2,R3
+        JMP     @ksend_n
+kfl9:   RTS
+
 kh_filt:                                 ; f = cut_tab (30 Hz .. 7 kHz), q = res_tab (1.0 .. 0.08)
+        CMP.B   #2,@K_PRG
+        BEQ     kfl9
         MOV.W   #K_CUT,R0
+kfl1:   MOV.W   R0,@-SP                  ; R0 = the CUTOFF setting, RESONANCE right after it
         MOV.W   #kt_cut,R2
         JSR     @lk_set
         MOV.W   #KA_FF,R2                ; FF1 / FF2 = f
@@ -415,7 +529,8 @@ kh_filt:                                 ; f = cut_tab (30 Hz .. 7 kHz), q = res
         MOV.W   #KA_FMF,R2
         MOV.W   #2,R3
         JSR     @ksend_n
-        MOV.W   #K_RES,R0                ; FMQ = -q
+        MOV.W   @SP+,R0                  ; FMQ = -q
+        ADD.W   #1,R0
         MOV.W   #kt_res,R2
         JSR     @lk_set
         JSR     @neg32
@@ -518,7 +633,7 @@ kdl:    MOV.W   R6,R0
         BLE     kdl4
         MOV.W   #127,R1
 kdl4:   MOV.W   #kt_nsyn,R2
-        JMP     @lk32
+        BRA     lknote
 kdl3:   CLR.W   R3
         MOV.B   @K_ROOT,R3
         SUB.W   R3,R1
@@ -529,7 +644,30 @@ kdl1:   CMP.W   #127,R1
         BLE     kdl2
         MOV.W   #127,R1
 kdl2:   MOV.W   #kt_note,R2
-        JMP     @lk32
+; lknote: R1 = 0..127, R2 = the 12 values of octave 11 -> R4:R5 = the value for R1, shifted down (11 - octave) times,
+; rounded (the two full tables took 1 KB; tools/keysdsp.py checks every note: within 1 in 65536)
+lknote: CLR.W   R3
+        MOV.B   R1,R3
+        DIVXU.B #12,R3                   ; remainder << 8 | octave
+        MOV.W   R3,R1
+        SWAP.B  R1
+        JSR     @lk32
+        AND.W   #0x00FF,R3
+        MOV.W   #10,R1
+        SUB.W   R3,R1
+ln1:    TST.W   R1
+        BEQ     ln2
+        SHLR.W  R4
+        ROTXR.W R5
+        SUB.W   #1,R1
+        BRA     ln1
+ln2:    SHLR.W  R4
+        ROTXR.W R5
+        BCC     ln3
+        ADD.W   #1,R5
+        BCC     ln3
+        ADD.W   #1,R4
+ln3:    RTS
 
 knote_on:                                ; R6 = voice
         JSR     @kdl
@@ -724,12 +862,17 @@ mrx6:   CMP.B   #120,R2
         BNE     mrx62
 mrx61:  MOV.B   #0x81,R2
         BRA     mrx7
-mrx62:  CMP.B   #119,R2                  ; CC 119: open (>= 64) / leave the page, from keys_tick
-        BNE     mrx63
+mrx62:  CMP.B   #118,R2                  ; CC 119: open (>= 64) / leave the page, from keys_tick; CC 118: CRUSH
+        BCS     mrx63
+        CMP.B   #120,R2
+        BCC     mrx63
         MOV.B   #2,R0
         CMP.B   #64,R3
         BCS     mrx64
         MOV.B   #1,R0
+        CMP.B   #119,R2
+        BEQ     mrx64
+        MOV.B   #3,R0
 mrx64:  MOV.B   R0,@K_GO
         BRA     mrx8
 mrx63:  SUB.B   #20,R2                   ; CC 20 .. 20 + KS_N - 1: setting R2 - 20 -> event 0xA0 + n
@@ -879,11 +1022,15 @@ kst1:   MOV.B   R3,@(K_SET,R2)
         RTS
 
 ; ---- CC 119 (K_GO): open / leave this page like a SUB row / EXIT would ----
-keys_go:                                 ; R0 = 1 open, 2 leave
+keys_go:                                 ; R0 = 1 open, 3 open CRUSH, 2 leave
         MOV.W   @E_PAGE,R2
+        CMP.B   #2,R0
+        BEQ     kgo5
+        MOV.W   #pg_keys,R4
         CMP.B   #1,R0
-        BNE     kgo5
-        CMP.W   #pg_keys,R2
+        BEQ     kgo1
+        MOV.W   #pg_crush,R4
+kgo1:   CMP.W   R4,R2
         BEQ     kgo9
         CLR.W   R1
         MOV.B   @E_DEPTH,R1
@@ -900,15 +1047,17 @@ keys_go:                                 ; R0 = 1 open, 2 leave
         MOV.B   R0,@(3,R3)
         ADD.B   #1,R1
         MOV.B   R1,@E_DEPTH
-        MOV.W   #pg_keys,R0
-        MOV.W   R0,@E_PAGE
+        MOV.W   R4,@E_PAGE
         CLR.B   @E_SEL
         CLR.B   @E_TOP
         CLR.B   @E_EDIT
         MOV.B   #1,@K_REDRAW
         RTS
 kgo5:   CMP.W   #pg_keys,R2
+        BEQ     kgo6
+        CMP.W   #pg_crush,R2
         BNE     kgo9
+kgo6:
         CLR.W   R1
         MOV.B   @E_DEPTH,R1
         BEQ     kgo9
@@ -1219,29 +1368,62 @@ ktk5:   ADD.W   #1,R6
 ktk9:   RTS
 
 ; ---- program in / out ----
+; kwant -> R0 = the program this page wants (K_PRG numbers)
+kwant:  MOV.W   @E_PAGE,R0
+        CMP.W   #pg_crush,R0
+        BEQ     kwn1
+        MOV.B   @K_VOICES,R0
+        RTS
+kwn1:   MOV.B   #2,R0
+        RTS
+
+; kprg: R0 = offset in the program's kprg_tab row -> R0 = that word
+kprg:   CLR.W   R1
+        MOV.B   @K_PRG,R1
+        SHLL.W  R1
+        SHLL.W  R1
+        SHLL.W  R1
+        ADD.W   R1,R0
+        ADD.W   #kprg_tab,R0
+        LDC.B   #0,DP
+        MOV.W   @R0,R0
+        LDC.B   #4,DP
+        RTS
+        .align 2
+kprg_tab:                                ; coefficients (sparse), program, host table, voices
+        .dw     keys_cmz, keys_prog, kat_hq, KNV_HQ
+        .dw     keys_cmz_r, keys_prog_r, kat_raw, KNV_RAW
+        .dw     keys_cmz_x, keys_prog_x, kat_crush, 1      ; (1 "voice" without coefficients)
+
 keys_load:
+        JSR     @kwant
+        MOV.B   R0,@K_PRG
         MOV.B   #2,@K_STEP
         MOV.B   #1,@K_OWN                ; gate Sony first
         MOV.B   #0,@K_PLAY               ; start silent, SYNTH with the sine
         MOV.B   #0,@K_MODE
         TST.B   @K_LSRC                  ; a ROM image: its coefficients (stored sparse) -> K_BUF + KEYS_PROG_LEN
         BNE     kldz
-        MOV.W   #keys_cmz,R4
-        TST.B   @K_VOICES
-        BEQ     kldy
-        MOV.W   #keys_cmz_r,R4
-kldy:   JSR     @kcmz
+        CLR.W   R0
+        JSR     @kprg
+        MOV.W   R0,R4
+        JSR     @kcmz
+        CMP.B   #2,@K_PRG
+        BNE     kldz
+        JSR     @kxprog
 kldz:   STC.W   SR,R0
         MOV.W   R0,@-SP
         ORC.W   #0x0700,SR
         MOV.W   R6,@-SP
+        MOV.W   #2,R0
+        JSR     @kprg
+        MOV.W   R0,R5
         LDC.B   #0,EP                    ; PLOAD: ST0, ST1, 256 words (PLOAD stays on: the DSP waits)
-        MOV.W   #keys_prog,R5            ;   from the ROM image (8 SMOOTH / 15 RAW) or the link's K_BUF
-        TST.B   @K_VOICES
+        CMP.B   #2,@K_PRG                ;   from the ROM image (8 SMOOTH / 15 RAW) or K_BUF (the link's, CRUSH)
         BEQ     kldp
-        MOV.W   #keys_prog_r,R5
-kldp:   TST.B   @K_LSRC
+        TST.B   @K_LSRC
         BEQ     kld0
+kldp:
         LDC.B   #4,EP
         MOV.W   #K_BUF,R5
 kld0:   MOV.B   #3,@K_STEP
@@ -1259,13 +1441,12 @@ kld_done:
         LDC.B   #4,DP
         MOV.B   #5,@K_STEP
         LDC.B   #0,EP                    ; the program's host table -> K_KAT, its voice count -> K_NV
-        MOV.W   #kat_hq,R4
-        MOV.B   #KNV_HQ,R0
-        TST.B   @K_VOICES
-        BEQ     kldt
-        MOV.W   #kat_raw,R4
-        MOV.B   #KNV_RAW,R0
-kldt:   MOV.B   R0,@K_NV
+        MOV.W   #4,R0
+        JSR     @kprg
+        MOV.W   R0,R4
+        MOV.W   #6,R0
+        JSR     @kprg
+        MOV.B   R0,@K_NV
         MOV.W   #K_KAT,R1
         MOV.W   #KAT_LEN,R3
 kldt1:  MOV.B   @R4+,R0
@@ -1341,6 +1522,23 @@ kcz2:   CLR.W   R1
         SUB.W   #1,R3
         BNE     kcz2
 kcz9:   RTS
+
+; kxprog: CRUSH's program (stored without the unused words) -> K_BUF, zeros up to KEYS_PROG_LEN
+kxprog: MOV.W   #K_BUF,R1
+        MOV.W   #keys_prog_x,R4
+        LDC.B   #0,EP
+        MOV.W   #KX_PROG_LEN,R3
+kxp1:   MOV.B   @R4+,R0
+        MOV.B   R0,@R1
+        ADD.W   #1,R1
+        SUB.W   #1,R3
+        BNE     kxp1
+        MOV.W   #KEYS_PROG_LEN-KX_PROG_LEN,R3
+kxp2:   CLR.B   @R1
+        ADD.W   #1,R1
+        SUB.W   #1,R3
+        BNE     kxp2
+        RTS
 
 keys_unload:                             ; Sony's DSP-side program copy: flip the structure bytes (effect types),
         CLR.B   @K_OWN                   ; so Sony's program-change sequence reloads its TMS57002 program
@@ -1554,6 +1752,31 @@ pg_keys:
         .db     K_DYN, 0
         .dw     K_ROOT, dyn_note
 
+pg_crush:
+        .dw     t_crush, s_crush
+        .db     7, 0
+        .dw     l_kbits
+        .db     K_LIST, 4
+        .dw     KX_BITS, n_kbits
+        .dw     l_krate
+        .db     K_LIST, 4
+        .dw     KX_RATE, n_krate
+        .dw     l_kdrv
+        .db     K_NUM, 99
+        .dw     KX_DRV, 0
+        .dw     l_kcut
+        .db     K_NUM, 99
+        .dw     KX_CUT, 0
+        .dw     l_kres
+        .db     K_NUM, 99
+        .dw     KX_RES, 0
+        .dw     l_kmix
+        .db     K_NUM, 99
+        .dw     KX_MIX, 0
+        .dw     l_klvl
+        .db     K_NUM, 99
+        .dw     KX_LVL, 0
+
 n_kchord: .dw   c_one, c_oct, c_fifth, c_maj, c_min, c_maj7, c_min7, c_stack
 n_kmode:  .dw   s_synth, s_sample
 n_ksrc:   .dw   s_ina, s_inb
@@ -1561,11 +1784,17 @@ n_kvoi:   .dw   s_vsm, s_vraw
 n_kbits:  .dw   s_b16, s_b12, s_b8, s_b6, s_b4
 n_krate:  .dw   s_r1, s_r2, s_r4, s_r8, s_r16
 kcc_max:  .db   1, 127, 7, 1, 99, 99, 99, 99, 1, 99, 99, 99, 99, 99, 99, 99, 99, 99, 127, 1, 4, 4, 99   ; CC 20-42
+          .db   4, 4, 99, 99, 99, 99, 99   ; CC 43-49 (CRUSH)
           .align 2
 
 t_keys:   .asciz "DDS-DSP SAMPLER"
 l_keys:   .asciz "DDS-DSP SAMPLER"
 s_keys:   .asciz "8V MIDI"
+t_crush:  .asciz "BIT CRUSH"
+s_crush:  .asciz "LIVE"
+l_kdrv:   .asciz "DRIVE"
+l_kmix:   .asciz "MIX"
+l_klvl:   .asciz "LEVEL"
 l_kplay:  .asciz "PLAY"
 l_dlog:   .asciz "DDS LOG"
 l_dtick:  .asciz "DDS TICK"

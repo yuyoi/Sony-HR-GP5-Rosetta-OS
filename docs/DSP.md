@@ -307,6 +307,14 @@ commit cd5b496) was rebuilt for 8 voices:
   recording). Live on the unit (SysEx upload): silent at rest, 15 voices A3-B4 all at -44 dB, BITS 4 lifts h3
   from -28 to -18 dB. Emulator `emu_raw_test`: byte-exact load both ways, F5, 15 notes at once, BITS / RATE / GLITCH
   writes. Measured too: `lmhc c ; domh` is clean (only cat1 dmem reads leak into domh).
-- Not yet: the GP5 build (two copies of each TMS routine there), sample-rate check on hardware (all pitches assume
+- **BIT CRUSH (0.4.13)**, `keysdsp.crush_threads`, 97 words: Y = Sony's own so0 mix of si0 / si1 -> DRIVE (two stages of
+  7 XG, each clipped; XG = (1 + 3 x) / 7, so x 1 .. x 16) -> scaled by 1 - half a step, + half a step, & XMSK (rounded: an
+  input below half a step gives exact silence, no gated DC) -> delay RAM (L at xoa 0, R at 0x8000). RATE: the read address
+  is the sample counter's low bits, so a sample is held 2^RATE times. Then the synth's SVF, and out = XDRY Y + XWET held +
+  XLP low-pass (CUTOFF 99 uses XWET, else XLP). Same loader, gates and host-table scheme as the synth; the program is
+  stored short and padded with zeros in K_BUF. `K_PRG` = the loaded program (0 SMOOTH, 1 RAW, 2 CRUSH). Emulator test
+  `emu_crush_test`. Not run on hardware yet.
+- The two 128-note pitch tables are one octave each now (`lknote` shifts it down, rounded): 0.9 KB of page 0 back.
+- Not yet: sample-rate check on hardware (all pitches assume
   44.1 kHz; MIDI 77 = fs / 64 = 689 Hz, F5 -23 cents), pitch bend, no filter bypass (CUTOFF 99 = 7 kHz), no triangle wave
   (it is only used for the pulse).
