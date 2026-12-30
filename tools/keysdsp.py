@@ -561,6 +561,11 @@ class Image:
         return sorted(r)
 
 
+def clear_prog():
+    """Silent; writes 0 to d(00) every sample. dmem turns by one per sample, so 256 samples clear all of it."""
+    return tms57sim.assemble(["zacc", "sacd d(00)"] + ["dos %s,d(00)" % o for o in ("so0_l", "so0_r", "so1_l", "so1_r")] + ["idle"])
+
+
 _cache = {}
 def build_crush(platform="mp5"):
     if ("crush", platform) not in _cache: _cache[("crush", platform)] = Image.crush(platform)
@@ -662,6 +667,9 @@ def gen_asm(ims, platform="mp5"):
     blob("keys_prog", p); blob("keys_prog_r", p2)
     sparse("keys_cmz", hq.cmem); sparse("keys_cmz_r", rw.cmem)
     blob("keys_prog_x", image_bytes(cx.prog, cx.cmem)[0][:6 + 3 * len(cx.prog)]); sparse("keys_cmz_x", cx.cmem)
+    z = clear_prog()
+    out.append("        .equ KZ_PROG_LEN, %d" % (6 + 3 * len(z)))
+    blob("keys_prog_z", image_bytes(z, [])[0][:6 + 3 * len(z)])
     return "\n".join(out) + "\n"
 
 

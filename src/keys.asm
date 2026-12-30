@@ -676,11 +676,17 @@ knote_on:                                ; R6 = voice
         JSR     @kdl
         MOV.W   #KA_DL,R2
         JSR     @kvsend
-        CLR.W   R4
+        TST.B   @K_MODE                  ; restart at the sample start; SYNTH: a voice that has sounded keeps its phase
+        BNE     kno1                     ;   (a jump in the middle of its wave is a pop: CHORD, stolen voices)
+        MOV.W   R6,R0
+        ADD.W   #K_VST,R0
+        TST.B   @R0
+        BNE     kno2
+kno1:   CLR.W   R4
         CLR.W   R5
-        MOV.W   #KA_PH,R2                ; restart at the sample start
+        MOV.W   #KA_PH,R2
         JSR     @kvsend
-        MOV.W   #LVLMAX,R3
+kno2:   MOV.W   #LVLMAX,R3
         JSR     @kvel
         MOV.W   #K_ATK,R0
         JSR     @kenv
@@ -1407,12 +1413,15 @@ keys_load:
         MOV.B   #0,@K_MODE
         TST.B   @K_LSRC                  ; a ROM image: its coefficients (stored sparse) -> K_BUF + KEYS_PROG_LEN
         BNE     kldz
+        JSR     @kclear                  ; the last program's data memory out first (K_BUF is free until kcmz)
         CLR.W   R0
         JSR     @kprg
         MOV.W   R0,R4
         JSR     @kcmz
         CMP.B   #2,@K_PRG
         BNE     kldz
+        MOV.W   #keys_prog_x,R4
+        MOV.W   #KX_PROG_LEN,R3
         JSR     @kxprog
 kldz:   STC.W   SR,R0
         MOV.W   R0,@-SP
@@ -1526,17 +1535,52 @@ kcz2:   CLR.W   R1
         BNE     kcz2
 kcz9:   RTS
 
-; kxprog: CRUSH's program (stored without the unused words) -> K_BUF, zeros up to KEYS_PROG_LEN
-kxprog: MOV.W   #K_BUF,R1
-        MOV.W   #keys_prog_x,R4
+; kclear: a program load leaves the TMS57002's data memory as it was, and the next program finds the last one's data
+; in its filter: a full-scale burst (heard on hardware at 8 SMOOTH <-> 15 RAW and after CRUSH, 0.4.13). So a small
+; program goes in first, silent, writing 0 to one cell per sample (the memory turns by one each sample: 256 samples =
+; all of it) for at least two 5 ms ticks.
+kclear: MOV.W   #keys_prog_z,R4
+        MOV.W   #KZ_PROG_LEN,R3
+        JSR     @kxprog
+        STC.W   SR,R0
+        MOV.W   R0,@-SP
+        ORC.W   #0x0700,SR
+        MOV.W   R6,@-SP
+        LDC.B   #4,EP
+        MOV.W   #K_BUF,R5
+        LDC.B   #0,DP
+        MOV.W   #KEYS_PROG_LEN-1,R6
+        PJSR    @KST_PL
+        LDC.B   #4,EP                    ; (one coefficient, unused: it ends the load and starts the DSP)
+        MOV.W   #K_BUF+KEYS_PROG_LEN,R5
+        LDC.B   #0,DP
+        MOV.W   #3,R6
+        PJSR    @KST_CL
+        LDC.B   #4,DP
+        MOV.W   @SP+,R6
+        MOV.W   @SP+,R0
+        LDC.W   R0,SR
+        MOV.B   @L_TICK,R1               ; 3 tick edges = 10-15 ms (R3: gives up if no tick ever comes)
+        CLR.W   R3
+kcl1:   MOV.B   @L_TICK,R0
+        SUB.B   R1,R0
+        CMP.B   #3,R0
+        BCC     kcl2
+        SUB.W   #1,R3
+        BNE     kcl1
+kcl2:   RTS
+
+; kxprog: R4 = a program stored without its unused words (R3 bytes) -> K_BUF, zeros up to KEYS_PROG_LEN
+kxprog: MOV.W   R3,@K_TMP
+        MOV.W   #K_BUF,R1
         LDC.B   #0,EP
-        MOV.W   #KX_PROG_LEN,R3
 kxp1:   MOV.B   @R4+,R0
         MOV.B   R0,@R1
         ADD.W   #1,R1
         SUB.W   #1,R3
         BNE     kxp1
-        MOV.W   #KEYS_PROG_LEN-KX_PROG_LEN,R3
+        MOV.W   #KEYS_PROG_LEN,R3
+        SUB.W   @K_TMP,R3
 kxp2:   CLR.B   @R1
         ADD.W   #1,R1
         SUB.W   #1,R3

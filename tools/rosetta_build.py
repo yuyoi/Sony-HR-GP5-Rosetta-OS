@@ -13,7 +13,7 @@ except ImportError: VARIANTS = {}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-VERSION = "0.4.14"
+VERSION = "0.4.15"
 PRESET_LEN = 0xB0
 
 # HR-MP5 Ver1.11 dumps differ in filler bytes (between routines, after RTS) and the factory programs: 1.11E has values
@@ -700,7 +700,7 @@ def emu_raw_test(img, model, sy):
     mark = len(e.dsplog)
     send(keyslink.cc_set("VOICES", 1), 2_000_000)
     d1, _ = dsplog.decode(e.dsplog[mark:])
-    assert d1.loads == 1 and d1.prog[:len(rw.prog)] == rw.prog and all(d1.cmem.get(i, 0) == rw.cmem[i] for i in range(256)), \
+    assert d1.loads == 2 and d1.prog[:len(rw.prog)] == rw.prog and all(d1.cmem.get(i, 0) == rw.cmem[i] for i in range(256)), \
         "RAW program not loaded byte-exact (%d loads)" % d1.loads
     assert e.ram[0x7AC0] == rw.nv, "K_NV %d" % e.ram[0x7AC0]
     host = set()
@@ -760,7 +760,7 @@ def emu_raw_test(img, model, sy):
     busy = [e.ram[0x7A40 + v] for v in range(hq.nv)]
     assert any(s_ in (1, 2) for s_ in busy), "PLAY chord not back after VOICES: %s" % busy
     d4, _ = dsplog.decode(e.dsplog[m2:])
-    assert d4.loads == 1 and d4.prog[:len(hq.prog)] == hq.prog and all(d4.cmem.get(i, 0) == hq.cmem[i] for i in range(256)), \
+    assert d4.loads == 2 and d4.prog[:len(hq.prog)] == hq.prog and all(d4.cmem.get(i, 0) == hq.cmem[i] for i in range(256)), \
         "8 SMOOTH not back"
     assert e.ram[0x7AC0] == hq.nv
     return dict(raw_words=len(rw.lines), pitch=round(f, 1), notes15="%.3f..%.3f" % (min(amps), max(amps)),
@@ -782,7 +782,7 @@ def emu_crush_test(img, model, sy):
         e.midi_in += list(bs); e.run(len(bs) * 600 + steps)
     def loaded(mark, i, what):
         d, _ = dsplog.decode(e.dsplog[mark:])
-        assert d.loads == 1 and d.prog[:len(i.prog)] == i.prog and not any(d.prog[len(i.prog):]) and \
+        assert d.loads == 2 and d.prog[:len(i.prog)] == i.prog and not any(d.prog[len(i.prog):]) and \
             all(d.cmem.get(a, 0) == i.cmem[a] for a in range(256)), "%s: program not byte-exact (%d loads)" % (what, d.loads)
         return d
     mark = []
@@ -803,7 +803,7 @@ def emu_crush_test(img, model, sy):
         d, _ = dsplog.decode(e.dsplog)
         stray = sorted(set(a for a, v in d.updates[first:]) - host)
         assert not stray, "stray writes: %s" % stray
-        assert d.loads == 1, "a program load while CRUSH owns the DSP"
+        assert d.loads == 2, "a program load while CRUSH owns the DSP"
         for a, v in d.updates[done[0]:]: t.host_update(a, v); t.sample(); t.sample()
         done[0] = len(d.updates)
         q = lambda x: int(x * 0x7FFFFF) & 0xFFFFFF
@@ -906,10 +906,71 @@ def emu_link_test(img, model, sy):
     mark = len(e.dsplog)
     send(keyslink.sx_rom(), 1_500_000)
     d4, _ = dsplog.decode(e.dsplog[mark:])
-    assert d4.loads == 1 and all(d4.cmem.get(i, 0) == im.cmem[i] for i in range(256)), "ROM image not back"
+    assert d4.loads == 2 and all(d4.cmem.get(i, 0) == im.cmem[i] for i in range(256)), "ROM image not back"
     send(keyslink.cc_page(False), 1_500_000)
     assert page() == sy["pg_root"] and e.ram[0x70A0] == 0, "CC 119 0 did not leave the page"
     return dict(upload_msgs=len(keyslink.sx_upload(im.prog, cm)), poke="ok", rom_back="ok")
+
+
+def dsp_events(log):
+    """The TMS57002's traffic in order: ("load", st0, st1, words, cmem) / ("upd", address, value)."""
+    import dsplog
+    t, ev, n, fd10, e0, pend = dsplog.Tms(), [], 0, 0, False, False
+    for o, v, _ in log:
+        if o == 0xFD10: fd10 = v; continue
+        if fd10 != 4: continue
+        if o == 0xFD00:
+            t.set_mode(v)
+            if t.mode == "pload": pend = True
+            if t.mode == "run" and pend: ev.append(("load", t.st0, t.st1, list(t.prog), dict(t.cmem))); pend = False
+            continue
+        if v == 0xE0 and not e0: e0 = True; continue
+        e0 = False; t.byte(~v & 0xFF)
+        while n < len(t.updates): ev.append(("upd",) + t.updates[n]); n += 1
+    return ev
+
+
+def emu_clear_test(img, model, sy):
+    """Program changes (page open, VOICES 8 <-> 15, CRUSH -> synth) with the DSP's data memory carried over in the
+    simulator, full of junk before each one: the clearing program leaves it all 0 and is silent, and our program starts
+    without the full-scale burst 0.4.13 had. CHORD on sounding SYNTH voices does not restart their phase."""
+    import keysdsp, keyslink, tms57sim, random
+    hq, z = keysdsp.build(platform=model), keysdsp.clear_prog()
+    e = new_emu(img, model); e.run(1_500_000); e.dsplog = []
+    def send(bs, steps=300000): e.midi_in += list(bs); e.run(len(bs) * 600 + steps)
+    clr = []                                                          # ticks the clearing program runs
+    lt = sy["L_TICK"] & 0xFFFF
+    e.trace = lambda em, pc: clr.append(em.ram[lt]) if pc in (sy["kcl1"], sy["kcl2"]) and (not clr or clr[-1] != em.ram[lt] or pc == sy["kcl2"]) else None
+    send(keyslink.cc_page(True), 1_500_000)
+    e.trace = None
+    assert (clr[-1] - clr[0]) & 0xFF == 3, "the clearing program ran %s ticks" % ((clr[-1] - clr[0]) & 0xFF)
+    for nm, v in (("THRU", 0), ("PLAY", 1), ("CHORD", 2)): send(keyslink.cc_set(nm, v))
+    n0 = len(dsp_events(e.dsplog))
+    send(keyslink.cc_set("CHORD", 1)); send(keyslink.cc_set("CHORD", 2))
+    ph = set(hq.addrs("PH0") + hq.addrs("PH1"))
+    new = dsp_events(e.dsplog)[n0:]
+    assert new and not any(x[0] == "upd" and x[1] in ph for x in new), "CHORD restarts a sounding voice's phase"
+    send(keyslink.cc_set("VOICES", 1), 1_500_000); send(keyslink.cc_set("VOICES", 0), 1_500_000)
+    send(keyslink.cc_crush(True), 1_500_000); send(keyslink.cc_page(True), 1_500_000)
+    ev = dsp_events(e.dsplog)
+    t, rnd, peaks, pk, ours = tms57sim.TMS(), random.Random(5), [], 0, False
+    sg = lambda v: abs(v - (1 << 24) if v >> 23 else v) / 8388608
+    for x in ev:
+        if x[0] == "load":
+            if ours: peaks.append(pk)
+            pk, ours = 0, x[3][:len(z)] != z
+            if not ours: t.dmem0 = [rnd.randrange(1 << 24) for _ in range(256)]
+            t.load(*x[1:])
+            for _ in range(1500 if ours else 480):                    # (10 ms at 48 kHz)
+                o = t.sample((0, 0, 0, 0)); pk = max(pk, sg(o[0]), sg(o[1]))
+            if not ours: assert not any(t.dmem0) and pk == 0, "clearing program: %d cells left, peak %.3f" % (sum(map(bool, t.dmem0)), pk)
+        else:
+            t.host_update(x[1], x[2])
+            for _ in range(3): o = t.sample((0, 0, 0, 0)); pk = max(pk, sg(o[0]), sg(o[1]))
+    peaks.append(pk)
+    assert len(peaks) == 5, "%d loads of ours" % len(peaks)
+    assert max(peaks) < 0.75, "burst after a program load: peaks %s" % ["%.2f" % p for p in peaks]
+    return dict(peaks=" ".join("%.2f" % p for p in peaks))
 
 
 def emu_mp5freeze_test(img, model, sy):
@@ -1039,7 +1100,7 @@ if __name__ == "__main__":
         print("boots into ROSETTA, EXIT stays:", emu_boots_into_rosetta(bytes(img), model, sy))
         print("done. (python tools/rosetta_build.py %s --test runs the full emulator suite, 10-20 minutes)" % model)
         sys.exit(0)
-    steps = 7 + (8 if "keys" in PLATFORMS[model] else 0)
+    steps = 7 + (9 if "keys" in PLATFORMS[model] else 0)
     n = [0]
     def step(what):
         n[0] += 1
@@ -1060,6 +1121,7 @@ if __name__ == "__main__":
         step("MIDI link"); print("MIDI link:", emu_link_test(bytes(img), model, sy))
         step("15 RAW"); print("15 RAW:", emu_raw_test(bytes(img), model, sy))
         step("BIT CRUSH"); print("BIT CRUSH:", emu_crush_test(bytes(img), model, sy))
+        step("program changes"); print("program changes:", emu_clear_test(bytes(img), model, sy))
         step("HR-MP5 freeze"); print("HR-MP5 freeze (tick DSP reads gated):", emu_mp5freeze_test(bytes(img), model, sy))
         step("Sony gated"); print("THRU + Sony program changes on the page:", emu_own_test(bytes(img), model, sy))
         step("boot after power-off"); print("boot after power-off on the page:", emu_bootown_test(bytes(img), model, sy))

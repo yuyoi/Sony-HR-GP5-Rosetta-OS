@@ -315,6 +315,9 @@ commit cd5b496) was rebuilt for 8 voices:
   stored short and padded with zeros in K_BUF. `K_PRG` = the loaded program (0 SMOOTH, 1 RAW, 2 CRUSH). Emulator test
   `emu_crush_test`. The HR-MP5 build runs on hardware in both units (CiderMassive, 2026-12-30); the GP5's input is hotter,
   so it needs a low input level. 0.4.14: BITS 16 / 12 / 10 / 8 / 6 (its own table `kt_xbits`), RATE up to 4X.
+- **Data memory survives a program load** (0.4.15): the leftovers of the last program sit in the next one's filter cells = a
+  burst (simulator, memory carried over: peak 1.00 instead of 0.47). `kclear` loads a 7-word program first that is silent and
+  writes 0 to one cell per sample (the memory turns by one per sample), waits for 3 tick edges, then the real program goes in.
 - The two 128-note pitch tables are one octave each now (`lknote` shifts it down, rounded): 0.9 KB of page 0 back.
 - Not yet: sample-rate check on hardware (all pitches assume
   44.1 kHz; MIDI 77 = fs / 64 = 689 Hz, F5 -23 cents), pitch bend, no filter bypass (CUTOFF 99 = 7 kHz), no triangle wave
