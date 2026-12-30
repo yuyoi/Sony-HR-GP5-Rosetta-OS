@@ -1143,6 +1143,7 @@ ksx_n:  SHLL.W  R3
 keys_reset:
         LDC.B   #4,DP
         CLR.B   @K_OWN
+        CLR.B   @J_UP
         RTS
 
 ; keys_isr: from the 5 ms tick (lfo_tick, DP = 4). While DDS LOG says 7 or 8 (program in, before the end of the load),

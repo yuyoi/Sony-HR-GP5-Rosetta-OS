@@ -256,15 +256,14 @@ class Emu:
 
     def irqs(s):
         mask = (s.sr >> 8) & 7
-        if s.icount >= s.next_irq0:
-            s.next_irq0 = s.icount + 1500
-            if mask < 6: s.exception(0x80, 6); return
-        if s.icount >= s.next_tick:                # 8-bit timer CMIA: 5 ms system tick (key scan, DSP, pedal)
-            s.next_tick = s.icount + 6000
-            if mask < 6: s.exception(0xC0, 6); return
-        if s.icount >= s.next_tmr:
-            s.next_tmr = s.icount + 4000
-            if mask < 7: s.exception(0xB4, 7); return
+        # a request stays pending while it is masked (the chip's flag does), then the timer goes on in step
+        late = lambda t, n: t + n * ((s.icount - t) // n + 1)
+        if s.icount >= s.next_irq0 and mask < 6:
+            s.next_irq0 = late(s.next_irq0, 1500); s.exception(0x80, 6); return
+        if s.icount >= s.next_tick and mask < 6:   # 8-bit timer CMIA: 5 ms system tick (key scan, DSP, pedal)
+            s.next_tick = late(s.next_tick, 6000); s.exception(0xC0, 6); return
+        if s.icount >= s.next_tmr and mask < 7:
+            s.next_tmr = late(s.next_tmr, 4000); s.exception(0xB4, 7); return
         if s.midi_in and s.icount >= s.next_midi and mask < 6:
             s.next_midi = s.icount + 480
             s.onchip[0xFFDD - 0xFD00] = s.midi_in.pop(0)
@@ -524,8 +523,10 @@ class Emu:
     def rock(s, step, hold_steps=60000, gap_steps=150000):
         s.rocker = s.ROCK[step]; s.run(hold_steps); s.rocker = 0xF; s.run(gap_steps)
 
-    def dial(s, delta, steps=40000):      # the encoder (FDE9)
-        s.onchip[0xFDE9 - 0xFD00] = (s.onchip[0xFDE9 - 0xFD00] + delta) & 0xFF; s.run(steps)   # (Rosetta: FDE9 adds up)
+    def dial(s, delta, steps=40000):      # the encoder: its counter on FD20, read by the 5 ms tick (one step per tick)
+        for i in range(abs(delta)):
+            s.onchip[0x20] = (s.onchip[0x20] + (1 if delta > 0 else -1)) & 0xFF
+            s.run(steps if i == abs(delta) - 1 else 6000)
 
     # ---------------- LCD render ----------------
     def pixels(s):

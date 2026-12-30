@@ -52,6 +52,8 @@ follow from the scanner.
   The encoder edits the selected value row at once (no EDIT), else moves the selection; on number rows it
   accelerates by rate: >= 40 steps / s x2, >= 100 steps / s x4 (lists stay one entry per step). Sony's
   encoder scan is patched to add its steps into `FDE9` (it overwrote them every tick, losing steps during redraws).
+  0.4.16 patches the rocker scan's write to `FDE8` (GP5 1.03 / MP5 1.02 `0x12F7`, GP5 1.10 / MP5 1.11 `0x130D`) to
+  `rock_scan`: with ROSETTA up, letting go no longer writes 0 over a step that has not been read yet.
   The rocker: a flick = one row,
   held part way = rows keep moving (after 0.4 s, every 0.15 s), held all the way 0.35 s = the parent menu's next /
   previous page, again every 0.6 s. EDIT opens a submenu, EXIT leaves it. Sony's own screens are unchanged.

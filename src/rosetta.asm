@@ -34,6 +34,7 @@
         .equ L_MTICK, RV+0x4D            ; byte, L_TICK at the last live-meter redraw
         .equ NAMEBUF, RV+0x50            ; "F HALL" composed here
         .equ SETVER, 3
+        .equ J_UP, RV+0x0F               ; 1 = ROSETTA is up (rock_scan); 0 from the reset on (keys_reset)
         .equ E_PAGE, RV+0x10             ; word: current page
         .equ E_SEL, RV+0x12
         .equ E_TOP, RV+0x13
@@ -86,6 +87,7 @@ re1:    MOV.W   #pg_root,R0
         CLR.B   @E_DEPTH
         JSR     @in_reset                ; INPUT TEST: both ADC channels on
         JSR     @keys_boot               ; DDS-DSP SAMPLER: no page / link request kept over power-off
+        MOV.B   #1,@J_UP
         CLR.B   @J_ACC                   ; rocker: let go
         CLR.B   @J_DIR
 redraw_loop:
@@ -359,6 +361,21 @@ dhk1:   ADD.W   R5,R4
         LDC.W   R5,SR
         LDC.B   #0,DP
         TST.W   R4
+        RTS
+
+; rock_scan: from Sony's rocker scan, in place of its MOV.B R1,@FDE8 (every 8 ticks: the step, 0 when let go; DP = 0).
+; That 0 wiped a flick's step when the main loop was busy drawing until then. With ROSETTA up a step stays until it is
+; read (dial_hook, or dial_delta on Sony's screens, clears it); before that (Sony's TEST mode) it is as it was.
+rock_scan:
+        TST.B   R1
+        BNE     rsc1
+        LDC.B   #4,DP
+        TST.B   @J_UP
+        BEQ     rsc0
+        LDC.B   #0,DP
+        RTS
+rsc0:   LDC.B   #0,DP
+rsc1:   MOV.B   R1,@0xFDE8
         RTS
 
 ; jog_tick (k_idle): -> R0 = 1 if the screen must be redrawn
@@ -865,7 +882,7 @@ dsc9:   RTS
 ; ================= pages =================
 s_gt:   .asciz  ">"
 s_dots: .asciz  "..."
-s_ver:  .asciz  "v0.4.15"
+s_ver:  .asciz  "v0.4.16"
 s_soon: .asciz  "SOON"
 s_lfo1: .asciz  "LFO 1"
 
@@ -998,7 +1015,7 @@ l_os:     .asciz "OS"
 l_by:     .asciz "BY"
 l_mascot: .asciz "MASCOT"
 l_base:   .asciz "BASE"
-v_os:     .asciz "ROSETTA 0.4.15"
+v_os:     .asciz "ROSETTA 0.4.16"
 v_by:     .asciz "JSW + CLAUDE"
 v_mascot: .asciz "HEX GIRL"
 v_base:   .asciz "SONY 1.03E"

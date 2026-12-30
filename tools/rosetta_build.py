@@ -13,7 +13,7 @@ except ImportError: VARIANTS = {}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-VERSION = "0.4.15"
+VERSION = "0.4.16"
 PRESET_LEN = 0xB0
 
 # HR-MP5 Ver1.11 dumps differ in filler bytes (between routines, after RTS) and the factory programs: 1.11E has values
@@ -326,6 +326,11 @@ def build(out, model="gp5", rom_path=None, bootlog=False):
     patch(rom, at[0] + 0x10, "15 fd e9 06 01", "15 fd e9 08 00")      # ADD.B #1 ; NOP
     patch(rom, at[0] + 0x18, "15 fd e9 06 ff", "15 fd e9 0c 00")      # ADD.B #-1 ; NOP
 
+    # 3a1c. Sony's rocker scan: its write to FDE8 -> rock_scan (GP5 1.03 / MP5 1.02 0x12F7, GP5 1.10 / MP5 1.11 0x130D)
+    at = [i for i in range(0x1200, 0x1400) if rom[i:i + 4] == b"\x15\xfd\xe8\x91"]
+    assert len(at) == 1, "rocker scan: %s" % at
+    patch(rom, at[0], "15 fd e8 91", bytes([0x18, sy["rock_scan"] >> 8, sy["rock_scan"] & 0xFF, 0x00]))
+
     # 3a1b. dial_delta (0x06EF, same code in GP5 1.03E and MP5 1.11) -> JMP dial_hook: rocker and encoder apart on
     #       Rosetta's pages (src/rosetta.asm), the sum as before on Sony's screens
     patch(rom, 0x06EF, "04 00 8d", bytes([0x10, sy["dial_hook"] >> 8, sy["dial_hook"] & 0xFF]))
@@ -634,7 +639,7 @@ def emu_jog_test(img, model, sy):
     the way the page flips to the parent menu's next / previous SUB page (and again while held), the encoder edits a
     value row without EDIT."""
     e = new_emu(img, model); e.run(1_500_000)
-    flick = lambda d: e.rock(d, 90_000)          # ~60 ms; 40 ms can fall between two screen redraws and get lost
+    flick = lambda d: e.rock(d, 50_000)          # ~42 ms: Sony scans the rocker every 40 ms
     page = lambda: e.ram[0x7010] << 8 | e.ram[0x7011]
     sel, edit, depth = (lambda: e.ram[0x7012]), (lambda: e.ram[0x7014]), (lambda: e.ram[0x7015])
     def items(pg):
@@ -643,6 +648,12 @@ def emu_jog_test(img, model, sy):
     assert page() == sy["pg_root"] and sel() == 0, (hex(page()), sel())
     flick(1); flick(1); assert sel() == 2, "flicks down: sel %d" % sel()
     flick(-1); assert sel() == 1, "flick up: sel %d" % sel()
+    miss = []                                    # flicks at every phase against the scan and the redraws: none may get lost
+    for i in range(48):
+        s0 = sel(); d = 1 if i % 2 == 0 else -1
+        e.run(1 + (i * 7919) % 48_000); flick(d)
+        if sel() != s0 + d: miss.append(i)
+    assert not miss and sel() == 1, "lost flicks: %s" % miss
     e.rock(5, hold_steps=1_400_000); scrolled = sel()
     assert scrolled >= min(len(root) - 1, 4), "part way held: sel %d" % scrolled
     for _ in range(len(root)): flick(-1)
