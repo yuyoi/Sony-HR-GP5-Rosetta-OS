@@ -13,7 +13,7 @@ except ImportError: VARIANTS = {}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-VERSION = "0.4.13"
+VERSION = "0.4.14"
 PRESET_LEN = 0xB0
 
 # HR-MP5 Ver1.11 dumps differ in filler bytes (between routines, after RTS) and the factory programs: 1.11E has values
@@ -254,6 +254,7 @@ def build(out, model="gp5", rom_path=None, bootlog=False):
     # 1. presets -> one INIT program; programs 0-99 all point at it
     rec = bytearray(rom[presets + pf["init_from"] * PRESET_LEN:][:PRESET_LEN])
     rec[9:27] = b"INIT".ljust(18)
+    for o, _ in pf["blocks"]: rec[o] = 0xFF                          # every effect block OFF (first byte: 00 on, FF off)
     rom[presets:presets + PRESET_LEN] = rec
     rom[free0:free_end] = b"\xff" * (free_end - free0)
     for addr, old, new in pf["prog_patches"]: patch(rom, addr, old, new)
@@ -633,39 +634,40 @@ def emu_jog_test(img, model, sy):
     the way the page flips to the parent menu's next / previous SUB page (and again while held), the encoder edits a
     value row without EDIT."""
     e = new_emu(img, model); e.run(1_500_000)
+    flick = lambda d: e.rock(d, 90_000)          # ~60 ms; 40 ms can fall between two screen redraws and get lost
     page = lambda: e.ram[0x7010] << 8 | e.ram[0x7011]
     sel, edit, depth = (lambda: e.ram[0x7012]), (lambda: e.ram[0x7014]), (lambda: e.ram[0x7015])
     def items(pg):
         return [(img[pg + 8 + 8 * i], img[pg + 10 + 8 * i] << 8 | img[pg + 11 + 8 * i]) for i in range(img[pg + 4])]
     root = items(sy["pg_root"]); subs = [i for i, (k, _) in enumerate(root) if k == 0]
     assert page() == sy["pg_root"] and sel() == 0, (hex(page()), sel())
-    e.rock(1); e.rock(1); assert sel() == 2, "flicks down: sel %d" % sel()
-    e.rock(-1); assert sel() == 1, "flick up: sel %d" % sel()
+    flick(1); flick(1); assert sel() == 2, "flicks down: sel %d" % sel()
+    flick(-1); assert sel() == 1, "flick up: sel %d" % sel()
     e.rock(5, hold_steps=1_400_000); scrolled = sel()
     assert scrolled >= min(len(root) - 1, 4), "part way held: sel %d" % scrolled
-    for _ in range(len(root)): e.rock(-1)
+    for _ in range(len(root)): flick(-1)
     assert sel() == 0
     row = subs[1]
-    for _ in range(row): e.rock(1)
+    for _ in range(row): flick(1)
     e.press("EDIT")
     assert depth() == 1 and page() == root[row][1], "EDIT did not open row %d" % row
     k, var = items(page())[0][0], None
     pg = page(); vi = next(i for i, (kk, _) in enumerate(items(pg)) if kk in (1, 2, 5))
-    for _ in range(vi): e.rock(1)
+    for _ in range(vi): flick(1)
     ptr = img[pg + 10 + 8 * vi] << 8 | img[pg + 11 + 8 * vi]
     v0 = e.ram[ptr & 0x7FFF]
     e.dial(-1 if v0 > 0 else 1, 150000)
     assert edit() == 1 and e.ram[ptr & 0x7FFF] != v0, "encoder did not edit row %d (%d -> %d)" % (vi, v0, e.ram[ptr & 0x7FFF])
     # the rocker never edits a value, not even in edit mode (0.4.5 on hw: it did)
     v1 = e.ram[ptr & 0x7FFF]
-    e.rock(1); e.rock(-1)
+    flick(1); flick(-1)
     e.rock(5, hold_steps=600_000); e.rock(-5, hold_steps=600_000)
     assert e.ram[ptr & 0x7FFF] == v1 and edit() == 0, "the rocker edited row %d: %d -> %d" % (vi, v1, e.ram[ptr & 0x7FFF])
     # encoder acceleration on a number row: fast steps count x4, slow ones x1
     ni = next(i for i, (kk, _) in enumerate(items(pg)) if kk == 1 and img[pg + 9 + 8 * i] >= 50)
     nptr = (img[pg + 10 + 8 * ni] << 8 | img[pg + 11 + 8 * ni]) & 0x7FFF
-    for _ in range(len(items(pg))): e.rock(-1)
-    for _ in range(ni): e.rock(1)
+    for _ in range(len(items(pg))): flick(-1)
+    for _ in range(ni): flick(1)
     e.ram[nptr] = 10
     for _ in range(12): e.dial(1, 6000)                              # one step per tick
     e.run(150000); fast = e.ram[nptr] - 10
@@ -772,6 +774,8 @@ def emu_crush_test(img, model, sy):
     import dsplog, keysdsp, keyslink, tms57sim, math
     im, hq = keysdsp.build_crush(model), keysdsp.build(platform=model)
     e = new_emu(img, model); e.run(1_500_000)
+    assert all(e.ram[0x1280 + o] == 0xFF for o, _ in PLATFORMS[model]["blocks"]), "INIT starts with an effect on"
+    e.ram[sy["KX_RATE"] & 0xFFFF] = 4                                  # 16X saved by 0.4.13 -> 4X (then the default)
     e.dsplog = []
     def page(): return e.ram[0x7010] << 8 | e.ram[0x7011]
     def send(bs, steps=400000):
@@ -786,6 +790,8 @@ def emu_crush_test(img, model, sy):
     for k in ("SYSTEM", "B", "B"): e.press(k)
     e.run(800_000); e.trace = None
     assert page() == sy["pg_crush"] and e.ram[0x70A0] == 1 and e.ram[0x7AC6] == 2, "BIT CRUSH page did not open"
+    assert e.ram[sy["KX_RATE"] & 0xFFFF] in (1, 2), "saved RATE out of the list"
+    send(keyslink.cc_set("XRATE", 1))
     d = loaded(0, im, "open")
     t = tms57sim.TMS(); t.load(d.st0, d.st1, d.prog, [d.cmem.get(i, 0) for i in range(256)])
     done, host = [len(dsplog.decode(e.dsplog[:mark[0]])[0].updates)], set()      # (Sony's own writes before the load)
@@ -817,16 +823,19 @@ def emu_crush_test(img, model, sy):
         s = [v[c] for v in y]
         assert on_grid(s, 8) < 0.02 and len(set(s)) > 40 and 1.9 < runs(s) < 2.6, (c, on_grid(s, 8), len(set(s)), runs(s))
         assert max(abs(a[c] - b[c]) for a, b in zip(y, x)) < 0.08, "crushed signal far from the input"
-    send(keyslink.cc_set("XBITS", 4)); send(keyslink.cc_set("XRATE", 3))
+    send(keyslink.cc_set("XBITS", 2))
     y, _ = play(0.8); s = [v[0] for v in y]
-    steps4 = len(set(s))
-    assert steps4 <= 16 and on_grid(s, 4) < 0.01 and runs(s) >= 7.9, "4 BIT 8X: %d levels, runs %.1f" % (steps4, runs(s))
-    y, _ = play(0.03)
-    assert not any(a or b for a, b in y), "4 BIT: a quiet input is not silent"
+    assert on_grid(s, 10) < 0.05 and on_grid(s, 8) > 0.2, "10 BIT: off the grid by %.3f" % on_grid(s, 10)
+    send(keyslink.cc_set("XBITS", 4)); send(keyslink.cc_set("XRATE", 4))      # (RATE clamps to 4X)
+    y, _ = play(0.8); s = [v[0] for v in y]
+    steps6 = len(set(s))
+    assert steps6 <= 64 and on_grid(s, 6) < 0.01 and 3.9 < runs(s) < 7, "6 BIT 4X: %d levels, runs %.1f" % (steps6, runs(s))
+    y, _ = play(0.01)
+    assert not any(a or b for a, b in y), "6 BIT: a quiet input is not silent"
     send(keyslink.cc_set("XDRIVE", 99))
     y, _ = play(0.03)
-    got, want = max(a for a, _ in y), 16 * 0.03 * (th0 + th1 / 2)     # x 16, then the nearest 4-bit step
-    assert abs(got - want) <= 1 / 16 + 0.002, "DRIVE 99 on a quiet input: %.3f, want %.3f" % (got, want)
+    got, want = max(a for a, _ in y), 16 * 0.03 * (th0 + th1 / 2) * (1 - 1 / 64)     # x 16, then the nearest 6-bit step
+    assert abs(got - want) <= 1 / 64 + 0.002, "DRIVE 99 on a quiet input: %.3f, want %.3f" % (got, want)
     send(keyslink.cc_set("XDRIVE", 0)); send(keyslink.cc_set("XBITS", 0)); send(keyslink.cc_set("XRATE", 0))
     y, _ = play(0.5, w=1.0); hi = max(a for a, _ in y)
     send(keyslink.cc_set("XCUTOFF", 40))
@@ -856,7 +865,7 @@ def emu_crush_test(img, model, sy):
     assert e.ram[0x70A0] == 0, "K_OWN still set"
     e0 = new_emu(img, model); e0.dsplog = []; e0.run(1_500_000)
     assert dsplog.decode(e.dsplog)[0].prog == dsplog.decode(e0.dsplog)[0].prog, "Sony's program is not back"
-    return dict(words=len(im.lines), levels_4bit=steps4, dry_err=round(err, 6), lp="%.4f / %.4f" % (lp, hi))
+    return dict(words=len(im.lines), levels_6bit=steps6, dry_err=round(err, 6), lp="%.4f / %.4f" % (lp, hi))
 
 
 def emu_link_test(img, model, sy):

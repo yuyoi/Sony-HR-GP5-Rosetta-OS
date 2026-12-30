@@ -652,6 +652,7 @@ def gen_asm(ims, platform="mp5"):
     octave("kt_nsyn", lambda n: 65536 * synth_ratio(n))
     # BITS 16 / 12 / 8 / 6 / 4: the mask on the A register (sample in the top 24 bits) before the RAM write
     t32("kt_bits", [0xFFFFFFFF, 0xFFF00000, 0xFF000000, 0xFC000000, 0xF0000000])
+    t32("kt_xbits", [0xFFFFFFFF, 0xFFF00000, 0xFFC00000, 0xFF000000, 0xFC000000])   # CRUSH: 16 / 12 / 10 / 8 / 6
     def sparse(label, cm):                       # coefficients: n, then n x (address, 4 bytes); keys_load fills the rest with 0
         nz = [(a, v) for a, v in enumerate(cm) if v]
         assert len(nz) < 256

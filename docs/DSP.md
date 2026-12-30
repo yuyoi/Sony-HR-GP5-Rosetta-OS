@@ -313,7 +313,8 @@ commit cd5b496) was rebuilt for 8 voices:
   is the sample counter's low bits, so a sample is held 2^RATE times. Then the synth's SVF, and out = XDRY Y + XWET held +
   XLP low-pass (CUTOFF 99 uses XWET, else XLP). Same loader, gates and host-table scheme as the synth; the program is
   stored short and padded with zeros in K_BUF. `K_PRG` = the loaded program (0 SMOOTH, 1 RAW, 2 CRUSH). Emulator test
-  `emu_crush_test`. Not run on hardware yet.
+  `emu_crush_test`. The HR-MP5 build runs on hardware in both units (CiderMassive, 2026-12-30); the GP5's input is hotter,
+  so it needs a low input level. 0.4.14: BITS 16 / 12 / 10 / 8 / 6 (its own table `kt_xbits`), RATE up to 4X.
 - The two 128-note pitch tables are one octave each now (`lknote` shifts it down, rounded): 0.9 KB of page 0 back.
 - Not yet: sample-rate check on hardware (all pitches assume
   44.1 kHz; MIDI 77 = fs / 64 = 689 Hz, F5 -23 cents), pitch bend, no filter bypass (CUTOFF 99 = 7 kHz), no triangle wave

@@ -76,6 +76,9 @@ Everything about the DSPs is in [DSP.md](DSP.md).
 | 200 (`0xC8`) | RAM `0x458A0` (edit buffer?) |
 | 201 (`0xC9`) | RAM `0x41280` |
 
+The first byte of each effect block is its switch: `00` = on, `FF` = off (GP5 blocks at 0x3C, 44, 4C, 5C, 78, 94; MP5 EQ1 / EFCT1 /
+EQ2 / EFCT2 at 0x38, 4A, 74, 86).
+
 Current program: RAM `0x462A1` (clamped to < 200 at boot), also `FDB4`.
 
 ## External RAM (page 4), known so far

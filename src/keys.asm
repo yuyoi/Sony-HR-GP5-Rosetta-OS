@@ -35,8 +35,8 @@
         .equ K_BITS, K_SET+20            ; 0..4 = 16 / 12 / 8 / 6 / 4-bit RAM writes (RAW)
         .equ K_RATE, K_SET+21            ; 0..4 = each read position held 1 / 2 / 4 / 8 / 16 samples
         .equ K_GLITCH, K_SET+22          ; 0..99 = random jumps of the voices' read masks
-        .equ KX_BITS, K_SET+23           ; CRUSH page (its own values): 0..4 = 16 / 12 / 8 / 6 / 4 bits
-        .equ KX_RATE, K_SET+24           ;   0..4 = each sample held 1 / 2 / 4 / 8 / 16 times
+        .equ KX_BITS, K_SET+23           ; CRUSH page (its own values): 0..4 = 16 / 12 / 10 / 8 / 6 bits
+        .equ KX_RATE, K_SET+24           ;   0..2 = each sample held 1 / 2 / 4 times
         .equ KX_DRV, K_SET+25            ;   gain 1 + 3 x, squared: up to 16 (24 dB), clipped
         .equ KX_CUT, K_SET+26            ;   99 = no filter
         .equ KX_RES, K_SET+27
@@ -113,7 +113,7 @@ keys_defaults:                           ; DP = 4
         MOV.B   #0,@K_BITS
         MOV.B   #0,@K_RATE
         MOV.B   #0,@K_GLITCH
-        MOV.B   #2,@KX_BITS
+        MOV.B   #3,@KX_BITS
         MOV.B   #1,@KX_RATE
         MOV.B   #0,@KX_DRV
         MOV.B   #99,@KX_CUT
@@ -129,7 +129,10 @@ keys_apply:
         CMP.B   #0x4E,@K_MAGIC
         BEQ     kap0
         JSR     @keys_defaults
-kap0:   MOV.W   @E_PAGE,R0
+kap0:   CMP.B   #2,@KX_RATE              ; (0.4.13 saved up to 4 = 16X)
+        BLS     kap0a
+        MOV.B   #2,@KX_RATE
+kap0a:  MOV.W   @E_PAGE,R0
         CMP.W   #pg_keys,R0
         BEQ     kap1
         CMP.W   #pg_crush,R0
@@ -437,7 +440,7 @@ kth_g:  SHAR.W  R4                       ; x / 2 + x / 8 (TH1 stays 0)
 ; filter's, which kh_filt leaves alone while it is loaded) ----
 kx_bits:                                 ; XMSK = the kept bits, XHF = half a step (rounding), XSC = 1 - half a step
         MOV.W   #KX_BITS,R0
-        MOV.W   #kt_bits,R2
+        MOV.W   #kt_xbits,R2
         JSR     @lk_set
         MOV.B   @KA_XMSK,R1
         JSR     @kcw
@@ -1757,9 +1760,9 @@ pg_crush:
         .db     7, 0
         .dw     l_kbits
         .db     K_LIST, 4
-        .dw     KX_BITS, n_kbits
+        .dw     KX_BITS, n_kxbits
         .dw     l_krate
-        .db     K_LIST, 4
+        .db     K_LIST, 2
         .dw     KX_RATE, n_krate
         .dw     l_kdrv
         .db     K_NUM, 99
@@ -1782,9 +1785,10 @@ n_kmode:  .dw   s_synth, s_sample
 n_ksrc:   .dw   s_ina, s_inb
 n_kvoi:   .dw   s_vsm, s_vraw
 n_kbits:  .dw   s_b16, s_b12, s_b8, s_b6, s_b4
+n_kxbits: .dw   s_b16, s_b12, s_b10, s_b8, s_b6
 n_krate:  .dw   s_r1, s_r2, s_r4, s_r8, s_r16
 kcc_max:  .db   1, 127, 7, 1, 99, 99, 99, 99, 1, 99, 99, 99, 99, 99, 99, 99, 99, 99, 127, 1, 4, 4, 99   ; CC 20-42
-          .db   4, 4, 99, 99, 99, 99, 99   ; CC 43-49 (CRUSH)
+          .db   4, 2, 99, 99, 99, 99, 99   ; CC 43-49 (CRUSH)
           .align 2
 
 t_keys:   .asciz "DDS-DSP SAMPLER"
@@ -1837,6 +1841,7 @@ s_vsm:    .asciz "8 SMOOTH"
 s_vraw:   .asciz "15 RAW"
 s_b16:    .asciz "16 BIT"
 s_b12:    .asciz "12 BIT"
+s_b10:    .asciz "10 BIT"
 s_b8:     .asciz "8 BIT"
 s_b6:     .asciz "6 BIT"
 s_b4:     .asciz "4 BIT"
