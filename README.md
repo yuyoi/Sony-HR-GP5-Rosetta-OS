@@ -1,3 +1,5 @@
+<p align="center"><a href="https://yuyoi.github.io/"><img src="https://yuyoi.github.io/img/rosetta-os-banner.png" width="100%" alt="Rosetta OS, new firmware for old gear: pixel art of the Hex Girl in a dragon hoodie"></a></p>
+
 # HR-GP5 Rosetta OS: the Sony HR-GP5 / HR-MP5 mod (custom firmware + polyphonic DSP synth)
 
 **Sony HR-GP5 (HRGP5) and HR-MP5 (HRMP5) mod / custom OS / firmware upgrade**, tested on real hardware: a 15-voice
