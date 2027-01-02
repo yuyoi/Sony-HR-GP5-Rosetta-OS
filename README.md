@@ -7,7 +7,7 @@ MIDI synth on the TMS57002 effects DSP, new menus and a Hex Girl boot. Website: 
 
 <p align="center"><img src="docs/hexgirl_boot.gif" width="684" alt="Hex girl boot animation on the HR-GP5 LCD"></p>
 
-<p align="center"><a href="https://discord.gg/R3CQkFdRtf"><img src="https://img.shields.io/badge/Discord-join%20the%20Rosetta%20server-5865F2?logo=discord&logoColor=white" alt="Join the Discord"></a></p>
+<p align="center"><a href="https://discord.gg/R3CQkFdRtf"><img src="https://img.shields.io/badge/Discord-join%20the%20Rosetta%20server-5865F2?logo=discord&logoColor=white" alt="Join the Discord"></a> <a href="https://www.facebook.com/profile.php?id=61598448387037"><img src="https://img.shields.io/badge/Facebook-follow%20Rosetta%20OS-0866FF?logo=facebook&logoColor=white" alt="Follow Rosetta OS on Facebook"></a></p>
 
 A custom boot for the **Sony HR-GP5** (1994 half-rack guitar processor, same hardware as the HR-MP5). **Hex girl**,
 the Rosetta mascot, slides up on the 228 x 40 LCD, blinks, smiles, then "JSW OS" and "ROSETTA" type in. After that the
